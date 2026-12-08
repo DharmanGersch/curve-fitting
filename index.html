@@ -49,7 +49,16 @@
     </section>
   </aside>
   <main>
-    <div id="stage"><canvas id="view"></canvas><div id="legend"></div></div>
+    <div id="stage">
+      <canvas id="view" tabindex="0" aria-label="Fitted geometry. Drag to pan, scroll or press plus and minus to zoom. Arrow keys pan, F fits view. Click a segment to inspect it."></canvas>
+      <div id="legend"></div>
+      <div id="viewTools" role="group" aria-label="View navigation">
+        <button id="zoomIn" aria-label="Zoom in">+</button>
+        <button id="zoomOut" aria-label="Zoom out">-</button>
+        <button id="fitView">Fit view</button>
+      </div>
+      <div id="selection" role="status">Click a fitted segment to inspect it. Drag to pan; scroll to zoom.</div>
+    </div>
     <div id="anim">
       <div class="row">
         <button id="aToggle">▶ Animate</button>

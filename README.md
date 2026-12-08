@@ -44,6 +44,11 @@ A static site (no build step, no dependencies):
 - **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
   segments on a chosen polyline.
 - Live comparison table: segments, lines/arcs, RMS and max error, time.
+- **Navigation**: drag to pan, scroll to zoom at the cursor, or use the zoom buttons and **Fit view**.
+  With the canvas focused, use arrow keys to pan, `+`/`-` to zoom, and `F` to fit the data.
+  Click a fitted line, arc, or connector to inspect its length and (for arcs) radius; `Escape` clears
+  selection. Measurements use the original input coordinate units, with no assumed metres or feet.
+  Geographic coordinates remain angular units and lengths are planar, not geodesic distances.
 
 ## Run locally
 
