@@ -36,7 +36,7 @@ function setupParameters() {
   for (const [key, info] of Object.entries(ALGORITHMS)) {
     const b = document.createElement('button'); b.textContent = info.name;
     b.classList.toggle('on', key === algorithm);
-    b.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); draw(); table(); });
+    b.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); updateMessage(); draw(); table(); });
     $('algoTabs').append(b);
   }
   $('algoBlurb').textContent = ALGORITHMS[algorithm].blurb;
@@ -85,8 +85,13 @@ async function recompute() {
       await frame();
     }
     if (current !== revision) return;
-    results = next; message(''); table(); draw();
+    results = next; updateMessage(); table(); draw();
   } catch (e) { message(`Fitting failed: ${e.message}`); }
+}
+
+function updateMessage() {
+  const count = results[algorithm]?.stats.connectors || 0;
+  message(count ? `${count} connector${count === 1 ? '' : 's'} bridge gaps; connector geometry is not covered by the deviation test.` : '');
 }
 
 function table() {
@@ -104,7 +109,7 @@ function table() {
     for (const value of [info.name, s.segs, s.lines, s.arcs, s.rms.toPrecision(3), s.maxErr.toPrecision(3), s.ms.toFixed(1)]) {
       const td = document.createElement('td'); td.textContent = value; row.append(td);
     }
-    row.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); table(); draw(); });
+    row.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); updateMessage(); table(); draw(); });
     body.append(row);
   }
   el.append(body);
@@ -130,11 +135,11 @@ function draw() {
     const segments = animation && i === index ? animation.steps[animation.index]?.segs || [] : r.segs;
     for (const s of segments) {
       const pts = segmentPoints(s, Math.max(params.tol / 4, 1e-9));
-      ctx.strokeStyle = s.type === 'arc' ? '#f5ae50' : '#4c9aff'; ctx.lineWidth = 2;
+      ctx.strokeStyle = s.connector ? '#e27070' : s.type === 'arc' ? '#f5ae50' : '#4c9aff'; ctx.lineWidth = 2;
       ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1]))); ctx.stroke();
     }
   });
-  $('legend').textContent = 'Points · blue: lines · orange: arcs';
+  $('legend').textContent = 'Points · blue: lines · orange: arcs · red: connectors';
 }
 
 function clearAnimation() {
@@ -151,7 +156,8 @@ function showStep(index) {
 }
 function startAnimation() {
   if (!animation) {
-    const result = fitPolyline(algorithm, data[Number($('aPoly').value)].pts, params, true);
+    const polyline = data[Number($('aPoly').value)];
+    const result = fitPolyline(algorithm, polyline.pts, params, true, polyline.closed);
     if (!result.steps.length) return;
     animation = { steps: result.steps, truncated: result.truncated, index: 0 };
     $('aSlider').max = result.steps.length - 1; showStep(0);
@@ -170,14 +176,14 @@ function download(bytes, name, type) {
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function exportAction(fn) {
-  try { if (!results[algorithm]) throw new Error('Wait for fitting to finish.'); fn(); message(''); }
+  try { if (!results[algorithm]) throw new Error('Wait for fitting to finish.'); fn(); updateMessage(); }
   catch (e) { message(`Export failed: ${e.message}`); }
 }
 $('dlJson').onclick = () => exportAction(() => download(JSON.stringify({ algorithm, params, polylines: data.map((p, i) => ({ name: p.name, segments: results[algorithm].per[i].segs })) }, null, 2), 'fit.json', 'application/json'));
 $('dlIn').onclick = () => exportAction(() => download(zipShapefile(data.map((p, i) => ({ parts: [p.pts], attrs: { PLINE: i + 1 } })), FIT_FIELDS, prj, 'input'), 'input.zip', 'application/zip'));
 $('dlFit').onclick = () => exportAction(() => {
   const records = results[algorithm].per.flatMap((r, i) => r.segs.map((s) => ({
-    parts: [segmentPoints(s, params.tol / 4)], attrs: { PLINE: i + 1, TYPE: s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.err },
+    parts: [segmentPoints(s, params.tol / 4)], attrs: { PLINE: i + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.connector ? null : s.err },
   })));
   download(zipShapefile(records, FIT_FIELDS, prj, 'fit'), 'fit.zip', 'application/zip');
 });

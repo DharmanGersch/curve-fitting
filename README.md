@@ -14,6 +14,12 @@ arcs** that stay within a user-set deviation, subject to the selected outlier al
 All three share a moment-based fitter (total least squares lines, Kasa circle fit
 refined with Gauss–Newton) and the same acceptance rule (max deviation, with an outlier allowance).
 Residuals are measured against the fitted infinite line or circle; reported errors exclude allowed outliers.
+Adjacent primitives are joined at nearby intersections, with tangent joins attempted when they remain
+within tolerance. If no suitable join is found, a straight connector bridges the endpoints. Connectors
+are counted as segments but have no assigned input points and are **not** covered by the deviation test;
+they are shown in red, flagged in JSON, and exported with shapefile `TYPE` set to `join`.
+Closed input polylines are also joined at their seam. Animation shows the fitting steps followed by
+the final continuity pass.
 
 | Algorithm | Idea | Trade-off |
 |-----------|------|-----------|
