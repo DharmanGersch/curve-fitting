@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>curve-fitting · arc &amp; line fitting for noisy plan sections</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>curve-fitting</h1>
+  <span class="sub">Minimal-segment line &amp; arc fitting for noisy plan-section polylines</span>
+  <a href="https://github.com/DharmanGersch/curve-fitting" target="_blank" rel="noopener">GitHub</a>
+</header>
+<div id="app">
+  <aside id="panel">
+    <section>
+      <h2>Data</h2>
+      <div class="row"><span id="dataInfo">Synthetic</span></div>
+      <div id="synthControls"></div>
+      <div class="row">
+        <button id="btnSynth">Regenerate synthetic</button>
+        <label class="btn">Upload .shp / .zip<input id="file" type="file" accept=".shp,.zip,.prj,.shx,.dbf" multiple hidden></label>
+      </div>
+      <div class="row">
+        <button id="dlFit">⬇ Fitted (.zip shp)</button>
+        <button id="dlJson">⬇ JSON</button>
+        <button id="dlIn">⬇ Input (.zip shp)</button>
+      </div>
+      <p id="msg" class="note"></p>
+    </section>
+    <section>
+      <h2>Algorithm</h2>
+      <div id="algoTabs" class="tabs"></div>
+      <p id="algoBlurb" class="note"></p>
+      <div id="sliders"></div>
+      <div class="row"><button id="btnReset">Reset parameters</button></div>
+    </section>
+    <section>
+      <h2>Auto-tune</h2>
+      <div id="tuneControls"></div>
+      <div class="row">
+        <button id="tuneSel">Tune selected</button>
+        <button id="tuneAll">Tune all</button>
+        <button id="tuneStop" disabled>Stop</button>
+      </div>
+      <progress id="tuneProg" value="0" max="1"></progress>
+      <p id="tuneMsg" class="note">Searches the algorithm parameters (and a tolerance up to the current “Max deviation”) for the fewest segments.</p>
+    </section>
+  </aside>
+  <main>
+    <div id="stage"><canvas id="view"></canvas><div id="legend"></div></div>
+    <div id="anim">
+      <div class="row">
+        <button id="aToggle">▶ Animate</button>
+        <button id="aBack" title="Step back">⏮</button>
+        <button id="aFwd" title="Step forward">⏭</button>
+        <input id="aSlider" type="range" min="0" max="0" value="0">
+        <label>speed <input id="aSpeed" type="range" min="0" max="100" value="55"></label>
+        <label>polyline <select id="aPoly"></select></label>
+        <label><input id="aPts" type="checkbox" checked> points</label>
+      </div>
+      <div id="aMsg" class="note">Press Animate to watch the selected algorithm work through the selected polyline.</div>
+    </div>
+    <table id="cmp"></table>
+  </main>
+</div>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
