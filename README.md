@@ -5,22 +5,24 @@ Fast, practical **minimal-segment arc and line fitting** for noisy polylines.
 The input polylines are 2D plan sections (horizontal slices) through 3D scans of large architectural
 spaces: long walls, rounded corners, columns and curved partitions, sampled with sensor noise and the
 occasional outlier. The goal is to replace thousands of scan points with the **fewest lines and circular
-arcs** that stay within a user-set deviation, quickly enough to run interactively on whole floor plans.
+arcs** that stay within a user-set deviation, subject to the selected outlier allowance.
 
 **Live demo:** https://dharmangersch.github.io/curve-fitting/
 
 ## Algorithms compared
 
-All three share one O(1)-per-candidate moment-based fitter (total least squares lines, Kasa circle fit
+All three share a moment-based fitter (total least squares lines, Kasa circle fit
 refined with Gauss–Newton) and the same acceptance rule (max deviation, with an outlier allowance).
+Residuals are measured against the fitted infinite line or circle; reported errors exclude allowed outliers.
 
 | Algorithm | Idea | Trade-off |
 |-----------|------|-----------|
 | **Greedy grow** | Extend each segment from the last vertex until it fails | Fastest, not minimal |
 | **Split & merge** | Recursively split at the farthest point, then merge neighbours | Very fast, good counts |
-| **Optimal DP** | Dynamic programming over all break points | Minimal segment count, slowest |
+| **Dynamic programming** | Search candidate break points using weighted segment and error costs | Often fewer segments, slowest |
 
-On the built-in synthetic scene, the DP recovers the ground-truth primitive count at the default tolerance.
+The DP search uses a patience limit and pruning, and its arc and error penalties affect the result;
+it does not guarantee a globally minimal segment count.
 
 ## The web app
 
@@ -32,7 +34,7 @@ A static site (no build step, no dependencies):
   with true arc parameters, or the input as a shapefile.
 - Sliders for every algorithm parameter; parameter scales adapt to the data extent (any unit).
 - **Auto-tune**: random search plus local refinement finds the parameters giving the fewest segments within
-  your deviation budget.
+  your deviation budget, subject to the outlier allowance and fidelity weighting. It is a heuristic search.
 - **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
   segments on a chosen polyline.
 - Live comparison table: segments, lines/arcs, RMS and max error, time.
@@ -43,6 +45,9 @@ A static site (no build step, no dependencies):
 npm start        # serves http://localhost:8000 (python http.server)
 npm test         # node --test
 ```
+
+GitHub Pages serves the files directly from the repository root; no build step is required.
+Changes appear on the live site only after they reach the configured Pages source branch and deploy.
 
 ## Layout
 

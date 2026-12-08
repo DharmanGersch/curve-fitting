@@ -41,6 +41,7 @@ export async function autotune(algo, polylines, base, { budget, iterations = 120
   const initial = best.score;
   const history = [best.score];
   const total = iterations;
+  let completed = 0;
   for (let it = 0; it < total; it++) {
     if (shouldStop?.()) break;
     const explore = it < total * 0.4;
@@ -54,8 +55,9 @@ export async function autotune(algo, polylines, base, { budget, iterations = 120
     const r = evalP(cand);
     if (r.score < best.score) best = { params: cand, ...r };
     history.push(best.score);
+    completed = it + 1;
     if (it % 4 === 0) { onProgress?.((it + 1) / total, best, initial); await tick(); }
   }
-  onProgress?.(1, best, initial);
+  onProgress?.(total ? completed / total : 1, best, initial);
   return { params: best.params, score: best.score, stats: best.stats, initial, history };
 }

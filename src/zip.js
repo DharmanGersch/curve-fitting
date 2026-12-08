@@ -52,14 +52,24 @@ export async function readZip(buf) {
   let p = dv.getUint32(e + 16, true);
   const out = [];
   for (let k = 0; k < count; k++) {
-    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) throw new Error('Invalid zip directory.');
+    const flags = dv.getUint16(p + 8, true);
+    const method = dv.getUint16(p + 10, true), expectedCrc = dv.getUint32(p + 16, true);
+    const csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
     const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
     const lho = dv.getUint32(p + 42, true), name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    if (p + 46 + nlen + xlen + clen > u8.length || lho + 30 > u8.length || dv.getUint32(lho, true) !== 0x04034b50) throw new Error('Invalid zip entry.');
+    if (flags & 1) throw new Error('Encrypted zip files are not supported.');
     p += 46 + nlen + xlen + clen;
     const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    if (start + csize > u8.length) throw new Error('Truncated zip entry.');
     const raw = u8.subarray(start, start + csize);
-    if (method === 0) out.push({ name, data: raw });
-    else if (method === 8) out.push({ name, data: await inflateRaw(raw) });
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) data = await inflateRaw(raw);
+    else throw new Error(`Unsupported zip compression method ${method}.`);
+    if (data.length !== usize || crc32(data) !== expectedCrc) throw new Error(`Corrupt zip entry: ${name}`);
+    out.push({ name, data });
   }
   return out;
 }
