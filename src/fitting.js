@@ -2,7 +2,7 @@
 // Three strategies share one O(1)-moment fitter so they can be compared fairly:
 //   greedy     - grow a segment from the current vertex until it no longer fits
 //   splitmerge - recursive split at the worst point, then merge neighbours
-//   dp         - dynamic programming: provably minimal segment count (+ penalties)
+//   dp         - dynamic programming with bounded candidate search and penalties
 
 const TWO_PI = Math.PI * 2;
 
@@ -24,7 +24,7 @@ export const PARAM_DEFS = [
 export const ALGORITHMS = {
   greedy: { name: 'Greedy grow', blurb: 'Sequentially extends each segment as far as it fits. Fastest, not minimal.' },
   splitmerge: { name: 'Split & merge', blurb: 'Recursively splits at the farthest point, then merges neighbours that still fit.' },
-  dp: { name: 'Optimal DP', blurb: 'Dynamic programming over all break points. Minimal segments for the tolerance.' },
+  dp: { name: 'Dynamic programming', blurb: 'Searches candidate break points using weighted segment and error costs.' },
 };
 
 export function defaultParams(unit = 1) {

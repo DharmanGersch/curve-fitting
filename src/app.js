@@ -1,0 +1,233 @@
+import { ALGORITHMS, PARAM_DEFS, defaultParams, fitDataset, fitPolyline, segmentPoints } from './fitting.js';
+import { generateSynthetic } from './synthetic.js';
+import { autotune } from './tune.js';
+import { FIT_FIELDS, parseShp, zipShapefile } from './shapefile.js';
+import { readZip } from './zip.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('view'), ctx = canvas.getContext('2d');
+let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, unit = 1, prj = null;
+let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
+const synth = { seed: 7, sigma: 0.008, outlierRate: 0.003, spacing: 0.05 };
+const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const message = (text) => { $('msg').textContent = text; };
+
+function control(parent, label, value, min, max, step, change) {
+  const row = document.createElement('label');
+  row.className = 'sl';
+  const top = document.createElement('div'), title = document.createElement('span'), output = document.createElement('output');
+  title.textContent = label; output.textContent = String(value); top.append(title, output);
+  const input = document.createElement('input');
+  input.type = 'range'; input.min = min; input.max = max; input.step = step; input.value = value;
+  input.addEventListener('input', () => { output.textContent = input.value; change(Number(input.value)); });
+  row.append(top, input); parent.append(row);
+}
+
+function setupSynthetic() {
+  const el = $('synthControls'); el.replaceChildren();
+  for (const [key, label, min, max, step] of [
+    ['sigma', 'Noise', 0, 0.05, 0.001], ['outlierRate', 'Outlier rate', 0, 0.03, 0.001],
+    ['spacing', 'Point spacing', 0.03, 0.2, 0.01], ['seed', 'Seed', 1, 100, 1],
+  ]) control(el, label, synth[key], min, max, step, (v) => { synth[key] = v; });
+}
+
+function setupParameters() {
+  $('algoTabs').replaceChildren();
+  for (const [key, info] of Object.entries(ALGORITHMS)) {
+    const b = document.createElement('button'); b.textContent = info.name;
+    b.classList.toggle('on', key === algorithm);
+    b.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); draw(); table(); });
+    $('algoTabs').append(b);
+  }
+  $('algoBlurb').textContent = ALGORITHMS[algorithm].blurb;
+  $('sliders').replaceChildren();
+  for (const def of PARAM_DEFS.filter((d) => d.algos.includes(algorithm))) {
+    if (def.type === 'bool') {
+      const label = document.createElement('label'), input = document.createElement('input');
+      label.className = 'row'; input.type = 'checkbox'; input.checked = params[def.key];
+      input.addEventListener('change', () => { params[def.key] = input.checked; recompute(); });
+      label.append(input, document.createTextNode(def.label)); $('sliders').append(label);
+    } else {
+      const min = def.min * (def.scale ? unit : 1), max = def.max * (def.scale ? unit : 1);
+      const step = def.step || (max - min) / 200;
+      control($('sliders'), def.label, params[def.key], min, max, step, (v) => {
+        params[def.key] = v;
+        if (def.global) for (const p of Object.values(paramsByAlgo)) p[def.key] = v;
+        recompute();
+      });
+    }
+  }
+}
+
+function setData(next, name, projection = null) {
+  data = next; prj = projection;
+  const points = data.flatMap((p) => p.pts);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of points) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+  unit = Math.max(maxX - minX, maxY - minY) / 30 || 1;
+  paramsByAlgo = Object.fromEntries(Object.keys(ALGORITHMS).map((key) => [key, defaultParams(unit)]));
+  params = paramsByAlgo[algorithm];
+  $('dataInfo').textContent = `${name}: ${data.length} polylines, ${points.length} points`;
+  $('aPoly').replaceChildren();
+  data.forEach((p, i) => { const o = document.createElement('option'); o.value = i; o.textContent = p.name || `Polyline ${i + 1}`; $('aPoly').append(o); });
+  setupParameters(); recompute();
+}
+
+async function recompute() {
+  const current = ++revision;
+  results = {}; clearAnimation(); table(); draw(); message('Fitting…');
+  await frame();
+  try {
+    const next = {};
+    for (const key of Object.keys(ALGORITHMS)) {
+      if (current !== revision) return;
+      next[key] = fitDataset(key, data, paramsByAlgo[key]);
+      await frame();
+    }
+    if (current !== revision) return;
+    results = next; message(''); table(); draw();
+  } catch (e) { message(`Fitting failed: ${e.message}`); }
+}
+
+function table() {
+  const el = $('cmp'); el.replaceChildren();
+  const head = document.createElement('tr');
+  for (const text of ['Algorithm', 'Segments', 'Lines', 'Arcs', 'RMS', 'Max inlier error', 'Time (ms)']) {
+    const th = document.createElement('th'); th.textContent = text; head.append(th);
+  }
+  const thead = document.createElement('thead'); thead.append(head); el.append(thead);
+  const body = document.createElement('tbody');
+  for (const [key, info] of Object.entries(ALGORITHMS)) {
+    if (!results[key]) continue;
+    const s = results[key].stats, row = document.createElement('tr');
+    row.classList.toggle('sel', key === algorithm);
+    for (const value of [info.name, s.segs, s.lines, s.arcs, s.rms.toPrecision(3), s.maxErr.toPrecision(3), s.ms.toFixed(1)]) {
+      const td = document.createElement('td'); td.textContent = value; row.append(td);
+    }
+    row.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); table(); draw(); });
+    body.append(row);
+  }
+  el.append(body);
+}
+
+function draw() {
+  const width = canvas.clientWidth, height = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (!width || !height || !data.length) return;
+  canvas.width = width * dpr; canvas.height = height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const pl of data) for (const [x, y] of pl.pts) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+  const scale = Math.min((width - 30) / (maxX - minX || 1), (height - 30) / (maxY - minY || 1));
+  const x = (v) => width / 2 + (v - (minX + maxX) / 2) * scale;
+  const y = (v) => height / 2 - (v - (minY + maxY) / 2) * scale;
+  if ($('aPts').checked) {
+    ctx.fillStyle = '#8995a2';
+    for (const pl of data) for (const p of pl.pts) ctx.fillRect(x(p[0]) - 1, y(p[1]) - 1, 2, 2);
+  }
+  const index = Number($('aPoly').value);
+  const per = results[algorithm]?.per || [];
+  per.forEach((r, i) => {
+    const segments = animation && i === index ? animation.steps[animation.index]?.segs || [] : r.segs;
+    for (const s of segments) {
+      const pts = segmentPoints(s, Math.max(params.tol / 4, 1e-9));
+      ctx.strokeStyle = s.type === 'arc' ? '#f5ae50' : '#4c9aff'; ctx.lineWidth = 2;
+      ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1]))); ctx.stroke();
+    }
+  });
+  $('legend').textContent = 'Points · blue: lines · orange: arcs';
+}
+
+function clearAnimation() {
+  clearInterval(timer); timer = null; animation = null;
+  $('aToggle').textContent = '▶ Animate'; $('aSlider').value = 0; $('aSlider').max = 0;
+  $('aMsg').textContent = 'Press Animate to watch the selected algorithm work through the selected polyline.';
+}
+function showStep(index) {
+  if (!animation) return;
+  animation.index = Math.max(0, Math.min(index, animation.steps.length - 1));
+  $('aSlider').value = animation.index;
+  $('aMsg').textContent = `${animation.index + 1}/${animation.steps.length}: ${animation.steps[animation.index].msg}${animation.truncated ? ' (some trials omitted)' : ''}`;
+  draw();
+}
+function startAnimation() {
+  if (!animation) {
+    const result = fitPolyline(algorithm, data[Number($('aPoly').value)].pts, params, true);
+    if (!result.steps.length) return;
+    animation = { steps: result.steps, truncated: result.truncated, index: 0 };
+    $('aSlider').max = result.steps.length - 1; showStep(0);
+  }
+  if (timer) { clearInterval(timer); timer = null; $('aToggle').textContent = '▶ Animate'; return; }
+  if (animation.index === animation.steps.length - 1) showStep(0);
+  $('aToggle').textContent = '⏸ Pause';
+  timer = setInterval(() => {
+    if (animation.index >= animation.steps.length - 1) { clearInterval(timer); timer = null; $('aToggle').textContent = '▶ Animate'; return; }
+    showStep(animation.index + 1);
+  }, Math.max(20, 600 - Number($('aSpeed').value) * 5.7));
+}
+
+function download(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type })), a = document.createElement('a');
+  a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function exportAction(fn) {
+  try { if (!results[algorithm]) throw new Error('Wait for fitting to finish.'); fn(); message(''); }
+  catch (e) { message(`Export failed: ${e.message}`); }
+}
+$('dlJson').onclick = () => exportAction(() => download(JSON.stringify({ algorithm, params, polylines: data.map((p, i) => ({ name: p.name, segments: results[algorithm].per[i].segs })) }, null, 2), 'fit.json', 'application/json'));
+$('dlIn').onclick = () => exportAction(() => download(zipShapefile(data.map((p, i) => ({ parts: [p.pts], attrs: { PLINE: i + 1 } })), FIT_FIELDS, prj, 'input'), 'input.zip', 'application/zip'));
+$('dlFit').onclick = () => exportAction(() => {
+  const records = results[algorithm].per.flatMap((r, i) => r.segs.map((s) => ({
+    parts: [segmentPoints(s, params.tol / 4)], attrs: { PLINE: i + 1, TYPE: s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.err },
+  })));
+  download(zipShapefile(records, FIT_FIELDS, prj, 'fit'), 'fit.zip', 'application/zip');
+});
+
+$('file').addEventListener('change', async (event) => {
+  try {
+    const files = Array.from(event.target.files), zip = files.find((f) => f.name.toLowerCase().endsWith('.zip'));
+    let entries;
+    if (zip) entries = await readZip(await zip.arrayBuffer());
+    else entries = await Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+    const shapes = entries.filter((f) => f.name.toLowerCase().endsWith('.shp'));
+    if (shapes.length !== 1) throw new Error('Select exactly one .shp file (or a zip containing one).');
+    const shp = shapes[0], base = shp.name.slice(0, -4).toLowerCase();
+    const projection = entries.find((f) => f.name.toLowerCase() === `${base}.prj`);
+    const buffer = shp.data.buffer.slice(shp.data.byteOffset, shp.data.byteOffset + shp.data.byteLength);
+    setData(parseShp(buffer).polylines, shp.name, projection ? new TextDecoder().decode(projection.data) : null);
+  } catch (e) { message(`Upload failed: ${e.message}`); }
+  finally { event.target.value = ''; }
+});
+
+async function tune(keys) {
+  if (tuning) return;
+  tuning = true; stopTune = false; $('tuneStop').disabled = false; $('tuneSel').disabled = $('tuneAll').disabled = true;
+  const startRevision = revision;
+  try {
+    for (const key of keys) {
+      $('tuneMsg').textContent = `Tuning ${ALGORITHMS[key].name}…`;
+      await frame();
+      const result = await autotune(key, data, paramsByAlgo[key], { unit, iterations: 40,
+        shouldStop: () => stopTune || revision !== startRevision,
+        onProgress: (progress) => { $('tuneProg').value = progress; } });
+      if (stopTune || revision !== startRevision) break;
+      paramsByAlgo[key] = result.params;
+      if (key === algorithm) params = result.params;
+    }
+    $('tuneMsg').textContent = stopTune || revision !== startRevision ? 'Tuning stopped.' : 'Tuning complete.';
+    setupParameters(); recompute();
+  } catch (e) { $('tuneMsg').textContent = `Tuning failed: ${e.message}`; }
+  finally { tuning = false; $('tuneStop').disabled = true; $('tuneSel').disabled = $('tuneAll').disabled = false; }
+}
+$('btnSynth').onclick = () => setData(generateSynthetic(synth), 'Synthetic');
+$('btnReset').onclick = () => { params = defaultParams(unit); paramsByAlgo[algorithm] = params; setupParameters(); recompute(); };
+$('tuneSel').onclick = () => tune([algorithm]);
+$('tuneAll').onclick = () => tune(Object.keys(ALGORITHMS));
+$('tuneStop').onclick = () => { stopTune = true; };
+$('aToggle').onclick = startAnimation;
+$('aBack').onclick = () => showStep((animation?.index || 0) - 1);
+$('aFwd').onclick = () => showStep((animation?.index || 0) + 1);
+$('aSlider').oninput = (e) => showStep(Number(e.target.value));
+$('aPoly').onchange = () => { clearAnimation(); draw(); };
+$('aPts').onchange = draw;
+window.addEventListener('resize', draw);
+setupSynthetic(); setData(generateSynthetic(synth), 'Synthetic');

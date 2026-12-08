@@ -50,8 +50,42 @@ test('shapefile + zip round trip', async () => {
   assert.deepEqual(back.polylines[1].pts[3], data[1].pts[3]);
 });
 
+test('shapefile preserves multipart records and rejects truncated geometry', () => {
+  const records = [{ parts: [[[0, 0], [1, 2]], [[3, 4], [5, 6], [7, 8]]], attrs: {} }];
+  const { shp, shx } = buildShapefile(records);
+  const view = new DataView(shp.buffer);
+  assert.equal(view.getInt32(0), 9994);
+  assert.equal(view.getInt32(24) * 2, shp.length);
+  assert.equal(new DataView(shx.buffer).getInt32(100), 50);
+  assert.deepEqual(parseShp(shp.buffer).polylines.map((p) => p.pts), records[0].parts);
+  assert.throws(() => parseShp(shp.buffer.slice(0, -1)), /Truncated/);
+});
+
+test('zip reader rejects unsupported compression instead of silently omitting files', async () => {
+  const zip = zipShapefile([{ parts: [[[0, 0], [1, 1]]], attrs: {} }], FIT_FIELDS);
+  const view = new DataView(zip.buffer);
+  const end = zip.length - 22;
+  const directory = view.getUint32(end + 16, true);
+  view.setUint16(directory + 10, 99, true);
+  await assert.rejects(readZip(zip.buffer), /Unsupported zip compression method 99/);
+});
+
+test('zip reader rejects corrupted entry contents', async () => {
+  const zip = zipShapefile([{ parts: [[[0, 0], [1, 1]]], attrs: {} }], FIT_FIELDS);
+  const view = new DataView(zip.buffer);
+  const start = 30 + view.getUint16(26, true) + view.getUint16(28, true);
+  zip[start] ^= 1;
+  await assert.rejects(readZip(zip.buffer), /Corrupt zip entry/);
+});
+
 test('autotune does not worsen the score', async () => {
   const small = [data[1], data[2]];
   const res = await autotune('greedy', small, params, { iterations: 20 });
   assert.ok(res.score <= res.initial);
+});
+
+test('cancelled tuning does not report completion', async () => {
+  let progress;
+  await autotune('greedy', [data[1]], params, { iterations: 20, shouldStop: () => true, onProgress: (p) => { progress = p; } });
+  assert.equal(progress, 0);
 });

@@ -2,5 +2,5 @@
   "name": "curve-fitting",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test test/", "start": "python3 -m http.server 8000" }
+  "scripts": { "test": "node --test", "start": "python -m http.server 8000" }
 }
