@@ -32,18 +32,26 @@ export function segmentLength(s) {
   return s.type === 'arc' ? Math.abs(s.sweep) * s.r : Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
 }
 
-export function segmentDistance(s, p) {
+export function segmentClosestPoint(s, p) {
   if (s.type === 'line') {
     const dx = s.x1 - s.x0, dy = s.y1 - s.y0, sq = dx * dx + dy * dy;
     const t = sq ? Math.max(0, Math.min(1, ((p[0] - s.x0) * dx + (p[1] - s.y0) * dy) / sq)) : 0;
-    return Math.hypot(p[0] - s.x0 - t * dx, p[1] - s.y0 - t * dy);
+    return [s.x0 + t * dx, s.y0 + t * dy];
   }
   const tau = 2 * Math.PI, angle = Math.atan2(p[1] - s.cy, p[0] - s.cx);
   const travelled = ((Math.sign(s.sweep) * (angle - s.a0)) % tau + tau) % tau;
   if (travelled <= Math.abs(s.sweep) || Math.abs(s.sweep) >= tau - 1e-12) {
-    return Math.abs(Math.hypot(p[0] - s.cx, p[1] - s.cy) - s.r);
+    const radial = Math.hypot(p[0] - s.cx, p[1] - s.cy);
+    const a = radial ? angle : s.a0;
+    return [s.cx + s.r * Math.cos(a), s.cy + s.r * Math.sin(a)];
   }
-  return Math.min(Math.hypot(p[0] - s.x0, p[1] - s.y0), Math.hypot(p[0] - s.x1, p[1] - s.y1));
+  return Math.hypot(p[0] - s.x0, p[1] - s.y0) < Math.hypot(p[0] - s.x1, p[1] - s.y1)
+    ? [s.x0, s.y0] : [s.x1, s.y1];
+}
+
+export function segmentDistance(s, p) {
+  const q = segmentClosestPoint(s, p);
+  return Math.hypot(p[0] - q[0], p[1] - q[1]);
 }
 
 export function pickSegment(segments, p, tolerance) {

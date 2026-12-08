@@ -107,8 +107,15 @@ test('all fitted segments and closed seams join without changing the tolerance r
         const dx = s.x1 - s.x0, dy = s.y1 - s.y0, length = Math.hypot(dx, dy);
         for (let k = s.i; k <= s.j; k++) {
           const [x, y] = pts[k];
-          const d = s.type === 'arc' ? Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r)
-            : Math.abs(dx * (y - s.y0) - dy * (x - s.x0)) / length;
+          const t = s.type === 'arc' ? 0 : Math.max(0, Math.min(1, ((x - s.x0) * dx + (y - s.y0) * dy) / (length * length)));
+          let d;
+          if (s.type === 'arc') {
+            const sign = Math.sign(s.sweep), angle = Math.atan2(y - s.cy, x - s.cx);
+            const along = ((sign * (angle - s.a0) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+            d = along <= Math.abs(s.sweep) + 1e-10 || along >= 2 * Math.PI - 1e-10
+              ? Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r)
+              : Math.min(Math.hypot(x - s.x0, y - s.y0), Math.hypot(x - s.x1, y - s.y1));
+          } else d = Math.hypot(x - s.x0 - t * dx, y - s.y0 - t * dy);
           if (d > params.tol + 1e-10) outside++;
           else max = Math.max(max, d);
         }
@@ -173,4 +180,39 @@ test('parallel disjoint fits use an explicit connector without changing the fits
   assert.equal(joined[1].connector, true);
   assert.deepEqual([joined[1].x0, joined[1].y0], [a.x1, a.y1]);
   assert.deepEqual([joined[1].x1, joined[1].y1], [b.x0, b.y0]);
+});
+
+test('architectural right-angle walls retain their corners instead of becoming arcs', () => {
+  const pts = [];
+  for (let x = 0; x <= 10; x += 0.2) pts.push([x, 0.001 * Math.sin(x * 13)]);
+  for (let y = 0.2; y <= 8; y += 0.2) pts.push([10 + 0.001 * Math.sin(y * 11), y]);
+  for (let x = 9.8; x >= 0; x -= 0.2) pts.push([x, 8 + 0.001 * Math.sin(x * 9)]);
+  for (let y = 7.8; y > 0; y -= 0.2) pts.push([0.001 * Math.sin(y * 7), y]);
+  pts.push(pts[0]);
+  const polygon = { name: 'orthogonal room', pts, closed: true };
+  const p = { ...params, tol: 0.01, outliers: 0, minArcPts: 6 };
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    const fit = fitPolyline(algo, pts, p, false, true), fitter = new Fitter(pts, p, true);
+    assert.ok(fitter.corners.length >= 4, `${algo} detected corners: ${fitter.corners}`);
+    assert.ok(fit.segs.every((s) => s.type === 'line'), `${algo} must not round square corners`);
+    assert.ok(!fit.segs.some((s) => fitter.hasCorner(s.i, s.j)), `${algo} segment crosses a corner`);
+    assert.ok(!fit.segs.some((s) => s.connector), `${algo} should join the true vertices directly`);
+    for (const s of fit.segs) {
+      assert.deepEqual([s.x0, s.y0], pts[s.i]);
+      assert.deepEqual([s.x1, s.y1], pts[s.j]);
+      assert.ok(s.err <= p.tol);
+    }
+    assert.deepEqual([fit.segs.at(-1).x1, fit.segs.at(-1).y1], [fit.segs[0].x0, fit.segs[0].y0]);
+  }
+});
+
+test('line fitting preserves source endpoints and simplifies only within deviation tolerance', () => {
+  const pts = [[2, 5], [2.5, 5.0008], [3, 5]];
+  const p = { ...params, tol: 0.001, outliers: 0, allowArcs: false };
+  const result = fitPolyline('dp', pts, p);
+  assert.equal(result.segs.length, 1);
+  assert.deepEqual([result.segs[0].x0, result.segs[0].y0], pts[0]);
+  assert.deepEqual([result.segs[0].x1, result.segs[0].y1], pts.at(-1));
+  assert.ok(result.segs[0].err <= p.tol);
+  assert.equal(p.tol, 0.001);
 });
