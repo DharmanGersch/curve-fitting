@@ -17,7 +17,14 @@
     <section>
       <h2>Data</h2>
       <div class="row"><span id="dataInfo">Synthetic</span></div>
+      <p class="note">Deviation and measurements use source coordinate units. If coordinates are metres, 0.001 units is 1 mm; other files may use different units.</p>
       <div id="synthControls"></div>
+      <h2>Input elements</h2>
+      <div class="row">
+        <button id="selectAll">Select all</button>
+        <button id="selectNone">Select none</button>
+      </div>
+      <div id="elements"></div>
       <div class="row">
         <button id="btnSynth">Regenerate synthetic</button>
         <label class="btn">Upload .shp / .zip<input id="file" type="file" accept=".shp,.zip,.prj,.shx,.dbf" multiple hidden></label>
@@ -56,8 +63,10 @@
         <button id="zoomIn" aria-label="Zoom in">+</button>
         <button id="zoomOut" aria-label="Zoom out">-</button>
         <button id="fitView">Fit view</button>
+        <label><input id="showDeviation" type="checkbox"> Show max deviation</label>
       </div>
       <div id="selection" role="status">Click a fitted segment to inspect it. Drag to pan; scroll to zoom.</div>
+      <div id="deviationInfo" role="status" hidden></div>
     </div>
     <div id="anim">
       <div class="row">

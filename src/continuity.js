@@ -33,13 +33,28 @@ function withEndpoint(s, q, end, params) {
 }
 
 function reassess(s, f) {
+  const start = f.pts[s.i], end = f.pts[s.j];
+  if (distance([s.x0, s.y0], start) > f.p.tol || distance([s.x1, s.y1], end) > f.p.tol) return null;
   let dist;
   if (s.type === 'line') {
-    const t = direction(s);
-    if (!t) return null;
-    dist = (k) => Math.abs(cross(t, [f.X[k] + f.ox - s.x0, f.Y[k] + f.oy - s.y0]));
+    const dx = s.x1 - s.x0, dy = s.y1 - s.y0, length2 = dx * dx + dy * dy;
+    if (!length2) return null;
+    dist = (k) => {
+      const x = f.X[k] + f.ox, y = f.Y[k] + f.oy;
+      const t = Math.max(0, Math.min(1, ((x - s.x0) * dx + (y - s.y0) * dy) / length2));
+      return Math.hypot(x - s.x0 - t * dx, y - s.y0 - t * dy);
+    };
   } else {
-    dist = (k) => Math.abs(Math.hypot(f.X[k] + f.ox - s.cx, f.Y[k] + f.oy - s.cy) - s.r);
+    const sign = Math.sign(s.sweep), sweep = Math.abs(s.sweep);
+    dist = (k) => {
+      const x = f.X[k] + f.ox, y = f.Y[k] + f.oy;
+      const angle = Math.atan2(y - s.cy, x - s.cx);
+      const along = ((sign * (angle - s.a0) % TAU) + TAU) % TAU;
+      if (along <= sweep + 1e-10 || along >= TAU - 1e-10) {
+        return Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r);
+      }
+      return Math.min(Math.hypot(x - s.x0, y - s.y0), Math.hypot(x - s.x1, y - s.y1));
+    };
   }
   const assessment = f.assess(s.i, s.j, dist);
   return assessment.ok ? { ...s, ...assessment } : null;
@@ -131,9 +146,18 @@ function intersections(a, b) {
 
 function join(a, b, f, allowTangent = true) {
   const limit = Math.max(3 * f.p.tol, Number.EPSILON * 32 * Math.max(1, Math.abs(a.x1), Math.abs(a.y1)));
-  if (a.x1 === b.x0 && a.y1 === b.y0) return [a, b];
   const tangent = allowTangent && tangentJoin(a, b, f, limit);
   if (tangent) return tangent;
+  if (a.x1 === b.x0 && a.y1 === b.y0) return [a, b];
+  if (a.type === 'arc' || b.type === 'arc') {
+    const endA = point(a, true), startB = point(b, false);
+    if (distance(endA, startB) <= 2 * f.p.tol) {
+      const q = [(endA[0] + startB[0]) / 2, (endA[1] + startB[1]) / 2];
+      const first = withEndpoint(a, q, true, f.p), second = withEndpoint(b, q, false, f.p);
+      const checkedA = first && reassess(first, f), checkedB = second && reassess(second, f);
+      if (checkedA && checkedB) return [checkedA, checkedB];
+    }
+  }
   const candidates = intersections(a, b)
     .filter((q) => distance(q, point(a, true)) <= limit && distance(q, point(b, false)) <= limit)
     .sort((q, r) => distance(q, point(a, true)) + distance(q, point(b, false)) - distance(r, point(a, true)) - distance(r, point(b, false)));

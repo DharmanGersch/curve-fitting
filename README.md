@@ -11,9 +11,10 @@ arcs** that stay within a user-set deviation, subject to the selected outlier al
 
 ## Algorithms compared
 
-All three share a moment-based fitter (total least squares lines, Kasa circle fit
+All three share a moment-based fitter (endpoint-preserving finite line segments, Kasa circle fits
 refined with Gauss–Newton) and the same acceptance rule (max deviation, with an outlier allowance).
-Residuals are measured against the fitted infinite line or circle; reported errors exclude allowed outliers.
+Line residuals use point-to-segment distance; arc residuals use radial distance to the fitted circle.
+Reported errors exclude allowed outliers.
 Adjacent primitives are joined at nearby intersections, with tangent joins attempted when they remain
 within tolerance. If no suitable join is found, a straight connector bridges the endpoints. Connectors
 are counted as segments but have no assigned input points and are **not** covered by the deviation test;
@@ -37,8 +38,15 @@ A static site (no build step, no dependencies):
 - Synthetic noisy scene loaded by default (noise, outliers, spacing and seed are adjustable).
 - **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles; **download** the fitted result
   as a zipped shapefile (arcs discretised, with `TYPE`/`RADIUS`/`SWEEP_DEG`/`MAX_ERR` attributes), as JSON
-  with true arc parameters, or the input as a shapefile.
-- Sliders for every algorithm parameter; parameter scales adapt to the data extent (any unit).
+  with true arc parameters, or the selected input elements as a shapefile. Element checkboxes control
+  fitting and every export; excluded outlines and points are faded in the canvas.
+- Sliders and editable numeric fields for every algorithm parameter. Maximum deviation is a distance in
+  source coordinate units; values are never automatically converted. If coordinates are in metres,
+  `0.001` means 1 mm. For other coordinate systems, the number means that system's units. Default
+  parameter suggestions scale to the data extent, but an entered maximum-deviation value is used directly.
+- Sharp turns of at least 35 degrees are preserved as breakpoints, so fitted arcs cannot span architectural
+  corners. Straight simplification keeps original endpoints and is accepted only when the finite fitted
+  segment stays within the maximum-deviation tolerance, apart from the configured outlier allowance.
 - **Auto-tune**: random search plus local refinement finds the parameters giving the fewest segments within
   your deviation budget, subject to the outlier allowance and fidelity weighting. It is a heuristic search.
 - **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
@@ -49,6 +57,7 @@ A static site (no build step, no dependencies):
   Click a fitted line, arc, or connector to inspect its length and (for arcs) radius; `Escape` clears
   selection. Measurements use the original input coordinate units, with no assumed metres or feet.
   Geographic coordinates remain angular units and lengths are planar, not geodesic distances.
+- Toggle **Show max deviation** to draw the largest in-tolerance input-to-fit residual for selected geometry.
 
 ## Run locally
 
@@ -63,6 +72,7 @@ Changes appear on the live site only after they reach the configured Pages sourc
 ## Layout
 
 - `src/fitting.js` – fitter and the three algorithms (with step recording)
+- `src/view.js` – viewport transforms, measurements and geometry picking
 - `src/tune.js` – auto-tuning
 - `src/shapefile.js`, `src/zip.js` – shapefile/DBF/zip IO
 - `src/synthetic.js` – synthetic scene generator
