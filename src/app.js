@@ -3,11 +3,13 @@ import { generateSynthetic } from './synthetic.js';
 import { autotune } from './tune.js';
 import { FIT_FIELDS, parseShp, zipShapefile } from './shapefile.js';
 import { readZip } from './zip.js';
+import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment } from './view.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
 let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, unit = 1, prj = null;
 let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
+let viewport = null, baseScale = 1, selected = null, drag = null;
 const synth = { seed: 7, sigma: 0.008, outlierRate: 0.003, spacing: 0.05 };
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 const message = (text) => { $('msg').textContent = text; };
@@ -61,6 +63,7 @@ function setupParameters() {
 
 function setData(next, name, projection = null) {
   data = next; prj = projection;
+  viewport = null; selected = null;
   const points = data.flatMap((p) => p.pts);
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of points) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
@@ -120,27 +123,84 @@ function draw() {
   if (!width || !height || !data.length) return;
   canvas.width = width * dpr; canvas.height = height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const pl of data) for (const [x, y] of pl.pts) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
-  const scale = Math.min((width - 30) / (maxX - minX || 1), (height - 30) / (maxY - minY || 1));
-  const x = (v) => width / 2 + (v - (minX + maxX) / 2) * scale;
-  const y = (v) => height / 2 - (v - (minY + maxY) / 2) * scale;
+  if (!viewport) { viewport = fitView(data, width, height); baseScale = viewport.scale; }
+  const x = (v) => width / 2 + (v - viewport.cx) * viewport.scale;
+  const y = (v) => height / 2 - (v - viewport.cy) * viewport.scale;
   if ($('aPts').checked) {
     ctx.fillStyle = '#8995a2';
     for (const pl of data) for (const p of pl.pts) ctx.fillRect(x(p[0]) - 1, y(p[1]) - 1, 2, 2);
   }
-  const index = Number($('aPoly').value);
-  const per = results[algorithm]?.per || [];
-  per.forEach((r, i) => {
-    const segments = animation && i === index ? animation.steps[animation.index]?.segs || [] : r.segs;
-    for (const s of segments) {
-      const pts = segmentPoints(s, Math.max(params.tol / 4, 1e-9));
-      ctx.strokeStyle = s.connector ? '#e27070' : s.type === 'arc' ? '#f5ae50' : '#4c9aff'; ctx.lineWidth = 2;
-      ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1]))); ctx.stroke();
-    }
-  });
+  const segments = visibleSegments();
+  if (selected && !segments.includes(selected)) selected = null;
+  for (const s of segments) {
+    const pts = segmentPoints(s, Math.max(Math.min(params.tol / 4, 0.5 / viewport.scale), 1e-12));
+    ctx.strokeStyle = s === selected ? '#ffffff' : s.connector ? '#e27070' : s.type === 'arc' ? '#f5ae50' : '#4c9aff';
+    ctx.lineWidth = s === selected ? 4 : 2;
+    ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1]))); ctx.stroke();
+  }
   $('legend').textContent = 'Points · blue: lines · orange: arcs · red: connectors';
+  const measure = (v) => Number(v.toPrecision(6)).toLocaleString(undefined, { maximumSignificantDigits: 6 });
+  $('selection').textContent = selected
+    ? `${selected.connector ? 'Connector' : selected.type === 'arc' ? 'Arc' : 'Line'} | Length: ${measure(segmentLength(selected))} input units${selected.type === 'arc' ? ` | Radius: ${measure(selected.r)} input units` : ''}${selected.connector ? ' | Not deviation-tested' : ''}`
+    : 'Click a fitted segment to inspect it. Drag to pan; scroll to zoom.';
+  $('selection').title = 'Planar measurements in the original coordinate units, not converted to metres or geodesic distances.';
 }
+
+function visibleSegments() {
+  const index = Number($('aPoly').value);
+  return (results[algorithm]?.per || []).flatMap((r, i) =>
+    animation && i === index ? animation.steps[animation.index]?.segs || [] : r.segs);
+}
+
+function zoom(factor, anchor = [canvas.clientWidth / 2, canvas.clientHeight / 2]) {
+  if (!viewport) return;
+  viewport = zoomView(viewport, factor, anchor, canvas.clientWidth, canvas.clientHeight, baseScale);
+  draw();
+}
+
+function canvasPoint(event) {
+  const box = canvas.getBoundingClientRect();
+  return [event.clientX - box.left, event.clientY - box.top];
+}
+
+canvas.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1);
+  zoom(Math.exp(-Math.max(-500, Math.min(500, delta)) * 0.002), canvasPoint(event));
+}, { passive: false });
+canvas.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || drag || !viewport) return;
+  canvas.focus(); canvas.setPointerCapture(event.pointerId);
+  drag = { id: event.pointerId, start: canvasPoint(event), view: viewport, moved: false };
+});
+canvas.addEventListener('pointermove', (event) => {
+  if (!drag || drag.id !== event.pointerId) return;
+  const p = canvasPoint(event), dx = p[0] - drag.start[0], dy = p[1] - drag.start[1];
+  if (Math.hypot(dx, dy) > 4) drag.moved = true;
+  if (drag.moved) { viewport = panView(drag.view, dx, dy); canvas.classList.add('dragging'); draw(); }
+});
+canvas.addEventListener('pointerup', (event) => {
+  if (!drag || drag.id !== event.pointerId) return;
+  if (!drag.moved) selected = pickSegment(visibleSegments(), toWorld(viewport, canvasPoint(event), canvas.clientWidth, canvas.clientHeight), 8 / viewport.scale);
+  drag = null; canvas.classList.remove('dragging'); canvas.releasePointerCapture(event.pointerId); draw();
+});
+const cancelDrag = () => { drag = null; canvas.classList.remove('dragging'); };
+canvas.addEventListener('pointercancel', cancelDrag);
+canvas.addEventListener('lostpointercapture', cancelDrag);
+$('zoomIn').onclick = () => zoom(1.5);
+$('zoomOut').onclick = () => zoom(1 / 1.5);
+$('fitView').onclick = () => { viewport = null; draw(); };
+canvas.addEventListener('keydown', (event) => {
+  if (!viewport) return;
+  const pans = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
+  if (event.key === '+' || event.key === '=') zoom(1.5);
+  else if (event.key === '-') zoom(1 / 1.5);
+  else if (event.key.toLowerCase() === 'f') { viewport = null; draw(); }
+  else if (event.key === 'Escape') { selected = null; draw(); }
+  else if (pans[event.key]) { viewport = panView(viewport, ...pans[event.key]); draw(); }
+  else return;
+  event.preventDefault();
+});
 
 function clearAnimation() {
   clearInterval(timer); timer = null; animation = null;
