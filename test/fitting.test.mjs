@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateSynthetic } from '../src/synthetic.js';
-import { defaultParams, fitDataset, fitPolyline } from '../src/fitting.js';
+import { defaultParams, fitDataset, fitPolyline, Fitter, segmentPoints } from '../src/fitting.js';
+import { connectSegments } from '../src/continuity.js';
 import { buildShapefile, parseShp, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
 import { readZip } from '../src/zip.js';
 import { autotune } from '../src/tune.js';
@@ -88,4 +89,88 @@ test('cancelled tuning does not report completion', async () => {
   let progress;
   await autotune('greedy', [data[1]], params, { iterations: 20, shouldStop: () => true, onProgress: (p) => { progress = p; } });
   assert.equal(progress, 0);
+});
+
+test('all fitted segments and closed seams join without changing the tolerance rule', () => {
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    const result = fitDataset(algo, data, params);
+    result.per.forEach((fit, index) => {
+      const segs = fit.segs, pts = data[index].pts;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        if (i) assert.deepEqual([s.x0, s.y0], [segs[i - 1].x1, segs[i - 1].y1]);
+        const rendered = segmentPoints(s, params.tol / 4);
+        assert.deepEqual(rendered[0], [s.x0, s.y0]);
+        assert.deepEqual(rendered.at(-1), [s.x1, s.y1]);
+        if (s.connector) { assert.equal(s.cnt, 0); continue; }
+        let outside = 0, max = 0;
+        const dx = s.x1 - s.x0, dy = s.y1 - s.y0, length = Math.hypot(dx, dy);
+        for (let k = s.i; k <= s.j; k++) {
+          const [x, y] = pts[k];
+          const d = s.type === 'arc' ? Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r)
+            : Math.abs(dx * (y - s.y0) - dy * (x - s.x0)) / length;
+          if (d > params.tol + 1e-10) outside++;
+          else max = Math.max(max, d);
+        }
+        assert.ok(outside <= Math.ceil(params.outliers * Math.max(s.cnt - 2, 0)));
+        assert.ok(Math.abs(max - s.err) < 1e-9);
+      }
+      if (data[index].closed) assert.deepEqual([segs.at(-1).x1, segs.at(-1).y1], [segs[0].x0, segs[0].y0]);
+    });
+  }
+});
+
+test('nearby line and arc join tangentially when tolerance permits', () => {
+  const pts = [[0, 0], [1, 0], [1.01 + Math.SQRT1_2, 1 - Math.SQRT1_2], [2.01, 1]];
+  const p = { ...params, tol: 0.05, outliers: 0 };
+  const f = new Fitter(pts, p);
+  const line = { type: 'line', i: 0, j: 1, cnt: 2, x0: 0, y0: 0, x1: 1, y1: 0, ok: true, err: 0, rms: 0, ss: 0 };
+  const arc = { type: 'arc', i: 1, j: 3, cnt: 3, cx: 1.01, cy: 1, r: 1, a0: -Math.PI / 2, sweep: Math.PI / 2,
+    x0: 1.01, y0: 0, x1: 2.01, y1: 1, ok: true, err: 0, rms: 0, ss: 0 };
+  const [a, b] = connectSegments([line, arc], f);
+  assert.equal(b.type, 'arc');
+  assert.deepEqual([a.x1, a.y1], [b.x0, b.y0]);
+  assert.ok(Math.abs((a.x1 - a.x0) * (b.x0 - b.cx) + (a.y1 - a.y0) * (b.y0 - b.cy)) < 1e-10);
+  assert.ok(b.err <= p.tol);
+});
+
+test('nearby arcs join tangentially when tolerance permits', () => {
+  const pts = [[1, 0], [Math.SQRT1_2, Math.SQRT1_2], [0, 1],
+    [-Math.SQRT1_2, 2.01 - Math.SQRT1_2], [-1, 2.01]];
+  const p = { ...params, tol: 0.05, outliers: 0 };
+  const f = new Fitter(pts, p);
+  const a = { type: 'arc', i: 0, j: 2, cnt: 3, cx: 0, cy: 0, r: 1, a0: 0, sweep: Math.PI / 2,
+    x0: 1, y0: 0, x1: 0, y1: 1, ok: true, err: 0, rms: 0, ss: 0 };
+  const b = { type: 'arc', i: 2, j: 4, cnt: 3, cx: 0, cy: 2.01, r: 1, a0: -Math.PI / 2, sweep: -Math.PI / 2,
+    x0: 0, y0: 1.01, x1: -1, y1: 2.01, ok: true, err: 0, rms: 0, ss: 0 };
+  const joined = connectSegments([a, b], f);
+  assert.equal(joined.length, 2);
+  assert.deepEqual([joined[0].x1, joined[0].y1], [joined[1].x0, joined[1].y0]);
+  const u = [joined[0].x1 - joined[0].cx, joined[0].y1 - joined[0].cy];
+  const v = [joined[1].x0 - joined[1].cx, joined[1].y0 - joined[1].cy];
+  assert.ok(Math.abs(u[0] * v[1] - u[1] * v[0]) < 1e-10);
+  assert.ok(joined[1].err <= p.tol);
+});
+
+test('intersecting lines join at a corner without adding a connector', () => {
+  const pts = [[0, 0], [1, 0], [1, 1]], f = new Fitter(pts, params);
+  const a = { type: 'line', i: 0, j: 1, cnt: 2, x0: 0, y0: 0, x1: 0.99, y1: 0, ok: true, err: 0, rms: 0, ss: 0 };
+  const b = { type: 'line', i: 1, j: 2, cnt: 2, x0: 1, y0: 0.01, x1: 1, y1: 1, ok: true, err: 0, rms: 0, ss: 0 };
+  const joined = connectSegments([a, b], f);
+  assert.equal(joined.length, 2);
+  assert.deepEqual([joined[0].x1, joined[0].y1], [1, 0]);
+  assert.deepEqual([joined[1].x0, joined[1].y0], [1, 0]);
+});
+
+test('parallel disjoint fits use an explicit connector without changing the fits', () => {
+  const pts = [[0, 0], [1, 0], [2, 0.1]];
+  const p = { ...params, tol: 0.2 };
+  const f = new Fitter(pts, p);
+  const a = { type: 'line', i: 0, j: 1, cnt: 2, x0: 0, y0: 0, x1: 1, y1: 0, ok: true, err: 0, rms: 0, ss: 0 };
+  const b = { type: 'line', i: 1, j: 2, cnt: 2, x0: 1, y0: 0.1, x1: 2, y1: 0.1, ok: true, err: 0.1, rms: 0, ss: 0 };
+  const joined = connectSegments([a, b], f);
+  assert.equal(joined.length, 3);
+  assert.equal(joined[1].connector, true);
+  assert.deepEqual([joined[1].x0, joined[1].y0], [a.x1, a.y1]);
+  assert.deepEqual([joined[1].x1, joined[1].y1], [b.x0, b.y0]);
 });

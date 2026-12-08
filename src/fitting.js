@@ -4,6 +4,8 @@
 //   splitmerge - recursive split at the worst point, then merge neighbours
 //   dp         - dynamic programming with bounded candidate search and penalties
 
+import { connectSegments } from './continuity.js';
+
 const TWO_PI = Math.PI * 2;
 
 // Defaults are authored for a ~30 unit wide scene; `scale` params are multiplied
@@ -272,32 +274,34 @@ function dpFit(f, n, p, rec) {
 
 const RUNNERS = { greedy, splitmerge: splitMerge, dp: dpFit };
 
-export function fitPolyline(algo, pts, params, record = false) {
+export function fitPolyline(algo, pts, params, record = false, closed = false) {
   const t0 = performance.now();
   const rec = new Recorder(record);
   if (pts.length < 2) return { segs: [], steps: [], ms: 0, truncated: false };
   const f = new Fitter(pts, params);
-  const segs = RUNNERS[algo](f, pts.length, params, rec);
+  const fitted = RUNNERS[algo](f, pts.length, params, rec);
+  const segs = connectSegments(fitted, f, closed);
+  rec.add('accept', 0, pts.length - 1, null, segs, 'join fitted segments');
   return { segs, steps: rec.steps, truncated: rec.truncated, ms: performance.now() - t0 };
 }
 
 // Fit every polyline in a dataset and summarise.
 export function fitDataset(algo, polylines, params) {
-  const per = polylines.map((pl) => fitPolyline(algo, pl.pts, params));
+  const per = polylines.map((pl) => fitPolyline(algo, pl.pts, params, false, pl.closed));
   return { per, stats: summarize(per, polylines) };
 }
 
 export function summarize(per, polylines) {
-  let segs = 0, arcs = 0, ss = 0, cnt = 0, maxErr = 0, ms = 0, pts = 0;
+  let segs = 0, arcs = 0, connectors = 0, ss = 0, cnt = 0, maxErr = 0, ms = 0, pts = 0;
   per.forEach((r, k) => {
     pts += polylines[k].pts.length;
     ms += r.ms;
     for (const s of r.segs) {
-      segs++; if (s.type === 'arc') arcs++;
+      segs++; if (s.type === 'arc') arcs++; if (s.connector) connectors++;
       ss += s.ss; cnt += s.cnt; if (s.err > maxErr) maxErr = s.err;
     }
   });
-  return { segs, arcs, lines: segs - arcs, rms: cnt ? Math.sqrt(ss / cnt) : 0, maxErr, ms, pts, ratio: segs ? pts / segs : 0 };
+  return { segs, arcs, lines: segs - arcs, connectors, rms: cnt ? Math.sqrt(ss / cnt) : 0, maxErr, ms, pts, ratio: segs ? pts / segs : 0 };
 }
 
 // Discretise a segment into points for display / shapefile export.
@@ -309,5 +313,6 @@ export function segmentPoints(s, sag) {
     const a = s.a0 + (s.sweep * k) / (n - 1);
     out.push([s.cx + s.r * Math.cos(a), s.cy + s.r * Math.sin(a)]);
   }
+  out[0] = [s.x0, s.y0]; out[out.length - 1] = [s.x1, s.y1];
   return out;
                                                  }
