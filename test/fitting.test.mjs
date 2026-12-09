@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { generateSynthetic } from '../src/synthetic.js';
 import { defaultParams, fitDataset, fitPolyline, Fitter, segmentPoints } from '../src/fitting.js';
 import { connectSegments } from '../src/continuity.js';
+import { arcPolylineDeviation } from '../src/arc-deviation.js';
+import { segmentDistance } from '../src/view.js';
 import { buildShapefile, parseDbf, parseShp, zipInputSubset, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
 import { makeZip, readZip } from '../src/zip.js';
 import { autotune } from '../src/tune.js';
@@ -27,10 +29,66 @@ test('DP is never worse than greedy in segment count', () => {
 
 test('recovers a clean circle as a single arc', () => {
   const pts = Array.from({ length: 100 }, (_, k) => [5 + 3 * Math.cos(k / 20), 2 + 3 * Math.sin(k / 20)]);
-  const r = fitPolyline('dp', pts, { ...params, tol: 1e-4, outliers: 0 });
+  const r = fitPolyline('dp', pts, { ...params, tol: 0.001, outliers: 0 });
   assert.equal(r.segs.length, 1);
   assert.equal(r.segs[0].type, 'arc');
   assert.ok(Math.abs(r.segs[0].r - 3) < 1e-6);
+});
+
+test('arc deviation includes the chord interior and honors the exact tolerance', () => {
+  const radius = 1000, sweep = 2 * Math.acos(0.98);
+  for (const [direction, offset] of [[1, 0], [-1, 0], [1, 1e9]]) {
+    const start = 0.1, end = start + direction * sweep;
+    const points = [start, end].map((a) => [offset + radius * Math.cos(a), offset + radius * Math.sin(a)]);
+    const arc = { cx: offset, cy: offset, r: radius, a0: start, sweep: direction * sweep,
+      x0: points[0][0], y0: points[0][1], x1: points[1][0], y1: points[1][1] };
+    const within = arcPolylineDeviation(arc, points, 0, 1, 20.0001);
+    assert.ok(within.ok);
+    assert.ok(Math.abs(within.distance - 20) < 1e-6);
+    assert.equal(arcPolylineDeviation(arc, points, 0, 1, 19.9999).ok, false);
+  }
+});
+
+test('a sparse gap cannot be fitted by an arc beyond the deviation', () => {
+  const angles = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 1.1, 1.2];
+  const points = angles.map((angle) => [1000 * Math.cos(angle), 1000 * Math.sin(angle)]);
+  const p = { ...params, tol: 20, outliers: 0, minArcPts: 6, maxRadius: 3000 };
+  const arc = new Fitter(points, p).fitArc(0, points.length - 1);
+  assert.ok(arc && !arc.ok);
+  assert.ok(!new Fitter(points, { ...p, outliers: 0.2 }).fitArc(0, points.length - 1).ok);
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    const result = fitPolyline(algo, points, p);
+    assert.ok(!result.segs.some((s) => s.type === 'arc' && s.i <= 10 && s.j >= 11),
+      `${algo} must not span the sparse gap with an arc`);
+  }
+});
+
+test('all algorithms keep fitted arcs within tolerance of the complete polyline', () => {
+  const angles = Array.from({ length: 25 }, (_, k) => k * 0.06);
+  angles.splice(12, 4);
+  const points = angles.map((angle) => [1000 * Math.cos(angle), 1000 * Math.sin(angle)]);
+  const p = { ...params, tol: 5, outliers: 0, minArcPts: 3, maxRadius: 3000 };
+  let arcCount = 0;
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    for (const s of fitPolyline(algo, points, p).segs.filter((segment) => segment.type === 'arc')) {
+      arcCount++;
+      const edges = [];
+      for (let k = s.i; k < s.j; k++) {
+        const [a, b] = [points[k], points[k + 1]];
+        edges.push({ type: 'line', x0: a[0], y0: a[1], x1: b[0], y1: b[1] });
+        for (let step = 0; step <= 20; step++) {
+          const t = step / 20;
+          assert.ok(segmentDistance(s, [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) <= p.tol + 1e-8);
+        }
+      }
+      for (let step = 0; step <= 100; step++) {
+        const angle = s.a0 + s.sweep * step / 100;
+        const point = [s.cx + s.r * Math.cos(angle), s.cy + s.r * Math.sin(angle)];
+        assert.ok(Math.min(...edges.map((edge) => segmentDistance(edge, point))) <= p.tol + 1e-8);
+      }
+    }
+  }
+  assert.ok(arcCount > 0);
 });
 
 test('noisy fitted arcs have endpoints on their circles and preserve closed seams', () => {
@@ -73,12 +131,12 @@ test('joining nearby arcs never moves their endpoints off the fitted circles', (
 test('dataset fitting can use isolated per-object arc settings and tolerances', () => {
   const points = Array.from({ length: 60 }, (_, k) => [3 * Math.cos(k / 10), 3 * Math.sin(k / 10)]);
   const fitting = fitDataset('dp', [{ pts: points }, { pts: points }], (_, index) => ({
-    ...params, tol: index ? 0.01 : 1e-4, outliers: 0, allowArcs: !index, minArcPts: 3,
+    ...params, tol: index ? 0.02 : 0.005, outliers: 0, allowArcs: !index, minArcPts: 3,
   }));
   assert.ok(fitting.per[0].segs.every((segment) => segment.type === 'arc'));
-  assert.ok(fitting.per[0].segs.every((segment) => segment.tol === 1e-4));
+  assert.ok(fitting.per[0].segs.every((segment) => segment.tol === 0.005));
   assert.ok(fitting.per[1].segs.every((segment) => segment.type === 'line'));
-  assert.ok(fitting.per[1].segs.every((segment) => segment.tol === 0.01));
+  assert.ok(fitting.per[1].segs.every((segment) => segment.tol === 0.02));
 });
 
 test('recording produces animation steps', () => {
@@ -294,7 +352,10 @@ test('all fitted segments and closed seams join without changing the tolerance r
           else max = Math.max(max, d);
         }
         assert.ok(outside <= Math.ceil(params.outliers * Math.max(s.cnt - 2, 0)));
-        assert.ok(Math.abs(max - s.err) < 1e-9);
+        if (s.type === 'arc') {
+          assert.ok(s.err + 1e-9 >= max);
+          assert.ok(Math.abs(s.err - s.deviation.distance) < 1e-9);
+        } else assert.ok(Math.abs(max - s.err) < 1e-9);
       }
       if (data[index].closed) assert.deepEqual([segs.at(-1).x1, segs.at(-1).y1], [segs[0].x0, segs[0].y0]);
     });
@@ -303,7 +364,7 @@ test('all fitted segments and closed seams join without changing the tolerance r
 
 test('nearby line and arc join tangentially when tolerance permits', () => {
   const pts = [[0, 0], [1, 0], [1.01 + Math.SQRT1_2, 1 - Math.SQRT1_2], [2.01, 1]];
-  const p = { ...params, tol: 0.05, outliers: 0 };
+  const p = { ...params, tol: 0.1, outliers: 0 };
   const f = new Fitter(pts, p);
   const line = { type: 'line', i: 0, j: 1, cnt: 2, x0: 0, y0: 0, x1: 1, y1: 0, ok: true, err: 0, rms: 0, ss: 0 };
   const arc = { type: 'arc', i: 1, j: 3, cnt: 3, cx: 1.01, cy: 1, r: 1, a0: -Math.PI / 2, sweep: Math.PI / 2,
@@ -318,7 +379,7 @@ test('nearby line and arc join tangentially when tolerance permits', () => {
 test('nearby arcs join tangentially when tolerance permits', () => {
   const pts = [[1, 0], [Math.SQRT1_2, Math.SQRT1_2], [0, 1],
     [-Math.SQRT1_2, 2.01 - Math.SQRT1_2], [-1, 2.01]];
-  const p = { ...params, tol: 0.05, outliers: 0 };
+  const p = { ...params, tol: 0.1, outliers: 0 };
   const f = new Fitter(pts, p);
   const a = { type: 'arc', i: 0, j: 2, cnt: 3, cx: 0, cy: 0, r: 1, a0: 0, sweep: Math.PI / 2,
     x0: 1, y0: 0, x1: 0, y1: 1, ok: true, err: 0, rms: 0, ss: 0 };

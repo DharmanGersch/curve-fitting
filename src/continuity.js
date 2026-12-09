@@ -47,19 +47,8 @@ function reassess(s, f) {
       const t = Math.max(0, Math.min(1, ((x - s.x0) * dx + (y - s.y0) * dy) / length2));
       return Math.hypot(x - s.x0 - t * dx, y - s.y0 - t * dy);
     };
-  } else {
-    const sign = Math.sign(s.sweep), sweep = Math.abs(s.sweep);
-    dist = (k) => {
-      const x = f.X[k] + f.ox, y = f.Y[k] + f.oy;
-      const angle = Math.atan2(y - s.cy, x - s.cx);
-      const along = ((sign * (angle - s.a0) % TAU) + TAU) % TAU;
-      if (along <= sweep + 1e-10 || along >= TAU - 1e-10) {
-        return Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r);
-      }
-      return Math.min(Math.hypot(x - s.x0, y - s.y0), Math.hypot(x - s.x1, y - s.y1));
-    };
   }
-  const assessment = f.assess(s.i, s.j, dist);
+  const assessment = s.type === 'arc' ? f.assessArc(s) : f.assess(s.i, s.j, dist);
   return assessment.ok ? { ...s, ...assessment } : null;
 }
 

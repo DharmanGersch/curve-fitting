@@ -12,9 +12,12 @@ arcs** that stay within a user-set deviation, subject to the selected outlier al
 ## Algorithms compared
 
 All three share a moment-based fitter (endpoint-preserving finite line segments, Kasa circle fits
-refined with Gauss–Newton) and the same acceptance rule (max deviation, with an outlier allowance).
-Line residuals use point-to-segment distance; arc residuals use radial distance to the fitted circle.
-Reported errors exclude allowed outliers.
+refined with Gauss–Newton). Lines use point-to-segment distance with the selected point-outlier
+allowance. Arcs are checked continuously in both directions against every corresponding input edge,
+including the gaps between vertices; the outlier allowance does not exempt arc edges. This per-edge
+correspondence can reject an arc even when a different, non-adjacent input edge is nearby.
+The reported maximum is the largest inlier point error for lines or continuous edge deviation for arcs;
+RMS is calculated from inlier vertices.
 Adjacent primitives are joined at nearby intersections, with tangent joins attempted when they remain
 within tolerance. Arc endpoints lie on the fitted circle and may differ from the input vertices.
 If no suitable join is found, a straight connector bridges the endpoints. Connectors
@@ -72,7 +75,7 @@ A static site (no build step or server-side dependencies):
   corners. Straight simplification keeps original endpoints and is accepted only when the finite fitted
   segment stays within the maximum-deviation tolerance, apart from the configured outlier allowance.
 - **Auto-tune**: random search plus local refinement finds parameters giving few segments within your
-  deviation budget, subject to the outlier allowance and fidelity weighting. Tune an individual object to
+  deviation budget, subject to the line outlier allowance and fidelity weighting. Tune an individual object to
   avoid imposing its fit settings on other objects. Search is heuristic.
 - **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
   segments on a chosen polyline.
@@ -82,7 +85,8 @@ A static site (no build step or server-side dependencies):
   Click a fitted line, arc, or connector to inspect its length and (for arcs) radius; `Escape` clears
   selection. Measurements use the original input coordinate units, with no assumed metres or feet.
   Geographic coordinates remain angular units and lengths are planar, not geodesic distances.
-- Toggle **Show max deviation** to draw the largest in-tolerance input-to-fit residual for selected geometry.
+- Toggle **Show max deviation** to draw the largest in-tolerance deviation for selected geometry,
+  including deviations between arc and input-edge interiors.
 
 ## Run locally
 

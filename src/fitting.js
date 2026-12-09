@@ -5,6 +5,7 @@
 //   dp         - dynamic programming with bounded candidate search and penalties
 
 import { connectSegments } from './continuity.js';
+import { arcPolylineDeviation } from './arc-deviation.js';
 
 const TWO_PI = Math.PI * 2;
 
@@ -12,7 +13,7 @@ const TWO_PI = Math.PI * 2;
 // by (extent / 30) when data is loaded so any unit system (m, mm, ft) works.
 export const PARAM_DEFS = [
   { key: 'tol', label: 'Max deviation (input units)', min: 0.000001, max: 0.3, def: 0.03, scale: true, log: true, algos: ['greedy', 'splitmerge', 'dp'], global: true, help: 'Distance in source coordinate units. If coordinates are metres, 0.001 units equals 1 mm.' },
-  { key: 'outliers', label: 'Outlier allowance', min: 0, max: 0.2, def: 0.02, step: 0.005, algos: ['greedy', 'splitmerge', 'dp'], tunable: true, help: 'Fraction of points in a segment allowed to exceed the deviation.' },
+  { key: 'outliers', label: 'Outlier allowance', min: 0, max: 0.2, def: 0.02, step: 0.005, algos: ['greedy', 'splitmerge', 'dp'], tunable: true, help: 'Fraction of points allowed to exceed the deviation for lines. Arcs must also meet the deviation along every input edge.' },
   { key: 'allowArcs', label: 'Allow arcs', type: 'bool', def: true, algos: ['greedy', 'splitmerge', 'dp'], help: 'Disable to fit straight lines only.' },
   { key: 'minArcPts', label: 'Min arc points', min: 3, max: 40, def: 6, step: 1, int: true, algos: ['greedy', 'splitmerge', 'dp'], tunable: true },
   { key: 'minSweep', label: 'Min arc sweep (°)', min: 1, max: 90, def: 10, step: 1, algos: ['greedy', 'splitmerge', 'dp'], tunable: true, help: 'Flatter arcs are treated as lines.' },
@@ -125,6 +126,17 @@ export class Fitter {
     return { ok: true, err: maxIn, rms: Math.sqrt(ss / m), ss };
   }
 
+  assessArc(arc) {
+    const assessment = this.assess(arc.i, arc.j, (k) => arcDistance(
+      this.pts[k][0], this.pts[k][1], arc.cx, arc.cy, arc.r, arc.a0, arc.sweep,
+      arc.x0, arc.y0, arc.x1, arc.y1,
+    ));
+    if (!assessment.ok) return assessment;
+    const deviation = arcPolylineDeviation(arc, this.pts, arc.i, arc.j, this.p.tol);
+    if (!deviation.ok) return { ...assessment, ok: false };
+    return { ...assessment, err: deviation.distance, deviation };
+  }
+
   fitLine(i, j) {
     const m = j - i + 1, [x0, y0] = this.pts[i], [x1, y1] = this.pts[j];
     const dx = x1 - x0, dy = y1 - y0, length2 = dx * dx + dy * dy;
@@ -183,13 +195,11 @@ export class Fitter {
         Math.abs(Math.abs(sweep) - TWO_PI) < 1e-8) {
       x1 = x0; y1 = y0;
     }
-    const res = this.assess(i, j, (k) => arcDistance(
-      this.ox + X[k], this.oy + Y[k], centerX, centerY, r, a0, sweep, x0, y0, x1, y1,
-    ));
-    return {
-      ...res, type: 'arc', i, j, cnt: m, cx: centerX, cy: centerY, r, a0, sweep,
+    const arc = {
+      type: 'arc', i, j, cnt: m, cx: centerX, cy: centerY, r, a0, sweep,
       x0, y0, x1, y1,
     };
+    return { ...arc, ...this.assessArc(arc) };
   }
 
   // Best primitive for points i..j. Lines are preferred; `ok` tells whether it meets tolerance.

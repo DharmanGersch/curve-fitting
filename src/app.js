@@ -221,7 +221,7 @@ function updateMessage() {
 function table() {
   const el = $('cmp'); el.replaceChildren();
   const head = document.createElement('tr');
-  for (const text of ['Algorithm', 'Segments', 'Lines', 'Arcs', 'RMS', 'Max inlier error', 'Time (ms)']) {
+  for (const text of ['Algorithm', 'Segments', 'Lines', 'Arcs', 'RMS', 'Max deviation', 'Time (ms)']) {
     const th = document.createElement('th'); th.textContent = text; head.append(th);
   }
   const thead = document.createElement('thead'); thead.append(head); el.append(thead);
@@ -306,6 +306,7 @@ function largestDeviation() {
     if (!fitted) continue;
     for (const s of fitted.segs) {
       if (s.connector) continue;
+      if (s.deviation && (!best || s.deviation.distance > best.distance)) best = s.deviation;
       for (let k = s.i; k <= s.j; k++) {
         const p = points[k], q = segmentClosestPoint(s, p), distance = Math.hypot(p[0] - q[0], p[1] - q[1]);
         if (distance <= (s.tol ?? params.tol) && (!best || distance > best.distance)) best = { input: p, fit: q, distance };
