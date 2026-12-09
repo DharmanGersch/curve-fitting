@@ -39,7 +39,14 @@ A static site (no build step, no dependencies):
 - **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles; **download** the fitted result
   as a zipped shapefile (arcs discretised, with `TYPE`/`RADIUS`/`SWEEP_DEG`/`MAX_ERR` attributes), as JSON
   with true arc parameters, or the selected input elements as a shapefile. Element checkboxes control
-  fitting and every export; excluded outlines and points are faded in the canvas.
+  fitting and every export; excluded outlines and points are faded in the canvas. Input subsets retain the
+  original XY coordinates, DBF fields/values, and recognized companion metadata; fitted outputs copy the
+  matching source DBF row to each generated segment and add fit fields only when their names do not collide.
+  `.prj`, `.qpj`, `.cpg`, `.shp.xml`, `.dbt`, `.fpt`, `.qml`, and `.sld` companions are copied unchanged.
+  Spatial indexes are rebuilt or omitted with a warning, and unknown companions are named in an export
+  warning. Partial polygon-ring selection and partial Z/M input export are rejected rather than exported
+  with changed topology or dropped dimensions. Fitted output is XY-only; Z/M inputs are accompanied by
+  an explicit warning when fitted ordinates are exported.
 - Sliders and editable numeric fields for every algorithm parameter. Maximum deviation is a distance in
   source coordinate units; values are never automatically converted. If coordinates are in metres,
   `0.001` means 1 mm. For other coordinate systems, the number means that system's units. Default

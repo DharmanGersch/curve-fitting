@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { generateSynthetic } from '../src/synthetic.js';
 import { defaultParams, fitDataset, fitPolyline, Fitter, segmentPoints } from '../src/fitting.js';
 import { connectSegments } from '../src/continuity.js';
-import { buildShapefile, parseShp, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
-import { readZip } from '../src/zip.js';
+import { buildShapefile, parseDbf, parseShp, zipInputSubset, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
+import { makeZip, readZip } from '../src/zip.js';
 import { autotune } from '../src/tune.js';
 
 const data = generateSynthetic();
@@ -60,6 +60,132 @@ test('shapefile preserves multipart records and rejects truncated geometry', () 
   assert.equal(new DataView(shx.buffer).getInt32(100), 50);
   assert.deepEqual(parseShp(shp.buffer).polylines.map((p) => p.pts), records[0].parts);
   assert.throws(() => parseShp(shp.buffer.slice(0, -1)), /Truncated/);
+});
+
+function dbfText(dbf, rowIndex, name) {
+  const fieldIndex = dbf.fields.findIndex((f) => f.name.toUpperCase() === name.toUpperCase());
+  assert.notEqual(fieldIndex, -1, `missing DBF field ${name}`);
+  const offset = 1 + dbf.fields.slice(0, fieldIndex).reduce((n, f) => n + f.length, 0);
+  return new TextDecoder().decode(dbf.records[rowIndex].subarray(offset, offset + dbf.fields[fieldIndex].length)).trim();
+}
+
+test('selected input and fitted shapefiles preserve source coordinates, DBF fields, and companion metadata', async () => {
+  const base = 1e12;
+  const sourceRecords = [
+    { parts: [
+      [[base + 0.125, base + 0.25], [base + 1.125, base + 0.251], [base + 2.125, base + 0.25]],
+      [[base + 10.125, base + 0.25], [base + 11.125, base + 0.25]],
+    ], attrs: { PLINE: 'src-01', tYpE: 'source-type-1', LABEL: 'First source' } },
+    { parts: [[[base + 20.125, base + 0.25], [base + 21.125, base + 0.25]]],
+      attrs: { PLINE: 'src-02', tYpE: 'source-type-2', LABEL: 'Second source' } },
+  ];
+  const fields = [
+    { name: 'PLINE', type: 'C', length: 10 },
+    { name: 'tYpE', type: 'C', length: 16 },
+    { name: 'LABEL', type: 'C', length: 20 },
+  ];
+  const original = zipShapefile(sourceRecords, fields, 'LOCAL_CS["test"]', 'source');
+  const originalFiles = await readZip(original.buffer);
+  const originalDbf = originalFiles.find((f) => f.name === 'source.dbf');
+  const dbfWithUnicode = originalDbf.data.slice(), dbfView = new DataView(dbfWithUnicode.buffer);
+  const headerSize = dbfView.getUint16(8, true);
+  const labelOffset = headerSize + 1 + fields[0].length + fields[1].length;
+  const labelBytes = new TextEncoder().encode('München');
+  dbfWithUnicode.fill(32, labelOffset, labelOffset + fields[2].length);
+  dbfWithUnicode.set(labelBytes, labelOffset);
+  const cpg = new TextEncoder().encode('UTF-8');
+  const metadata = new TextEncoder().encode('<metadata>original</metadata>');
+  const staleIndex = new Uint8Array([9, 8, 7]);
+  const files = await readZip(makeZip([
+    ...originalFiles.map((f) => f.name === 'source.dbf' ? { ...f, data: dbfWithUnicode } : f),
+    { name: 'source.cpg', data: cpg },
+    { name: 'source.shp.xml', data: metadata },
+    { name: 'source.qix', data: staleIndex },
+  ]).buffer);
+  const shpBytes = files.find((f) => f.name === 'source.shp').data;
+  const sourceShape = parseShp(shpBytes.buffer.slice(shpBytes.byteOffset, shpBytes.byteOffset + shpBytes.byteLength));
+  const dbfBytes = files.find((f) => f.name === 'source.dbf').data;
+  const sourceDbf = parseDbf(dbfBytes.buffer.slice(dbfBytes.byteOffset, dbfBytes.byteOffset + dbfBytes.byteLength));
+  const companions = files.filter((f) => f.name.startsWith('source.') && !['source.shp', 'source.shx', 'source.dbf'].includes(f.name))
+    .map((f) => ({ suffix: f.name.slice('source'.length), data: f.data }));
+
+  const input = zipInputSubset(sourceShape, sourceDbf, sourceShape.polylines, [1, 2], companions);
+  const inputFiles = await readZip(input.archive.buffer);
+  const inputShapeBytes = inputFiles.find((f) => f.name === 'input.shp').data;
+  const inputShape = parseShp(inputShapeBytes.buffer.slice(inputShapeBytes.byteOffset, inputShapeBytes.byteOffset + inputShapeBytes.byteLength));
+  assert.deepEqual(inputShape.records.map((r) => r.parts), [[sourceRecords[0].parts[1]], sourceRecords[1].parts]);
+  assert.deepEqual(inputShape.records[0].parts[0], sourceRecords[0].parts[1]);
+  assert.deepEqual(inputShape.records[1].parts[0][0], [base + 20.125, base + 0.25]);
+  const inputDbfBytes = inputFiles.find((f) => f.name === 'input.dbf').data;
+  const inputDbf = parseDbf(inputDbfBytes.buffer.slice(inputDbfBytes.byteOffset, inputDbfBytes.byteOffset + inputDbfBytes.byteLength));
+  assert.equal(dbfText(inputDbf, 0, 'LABEL'), 'München');
+  assert.equal(dbfText(inputDbf, 1, 'LABEL'), 'Second source');
+  assert.deepEqual([...inputFiles.find((f) => f.name === 'input.prj').data], [...originalFiles.find((f) => f.name === 'source.prj').data]);
+  assert.deepEqual([...inputFiles.find((f) => f.name === 'input.cpg').data], [...cpg]);
+  assert.deepEqual([...inputFiles.find((f) => f.name === 'input.shp.xml').data], [...metadata]);
+  assert.ok(!inputFiles.some((f) => f.name === 'input.qix'));
+  assert.match(input.warnings.join(' '), /stale \.qix/);
+
+  const selectedLine = sourceShape.polylines[0];
+  const fit = fitPolyline('greedy', selectedLine.pts, { ...params, tol: 0.01, outliers: 0, allowArcs: false });
+  const fittedRecords = fit.segs.map((s) => ({
+    sourceRecordIndex: selectedLine.sourceRecordIndex,
+    parts: [segmentPoints(s, 0.001)],
+    attrs: { PLINE: 'generated-should-not-overwrite', TYPE: 'line', MAX_ERR: s.err },
+  }));
+  const fitted = zipShapefile(fittedRecords, FIT_FIELDS, files.find((f) => f.name === 'source.prj').data, 'fit',
+    { sourceDbf, companions, returnWarnings: true });
+  const fittedFiles = await readZip(fitted.archive.buffer);
+  const fittedDbfBytes = fittedFiles.find((f) => f.name === 'fit.dbf').data;
+  const fittedDbf = parseDbf(fittedDbfBytes.buffer.slice(fittedDbfBytes.byteOffset, fittedDbfBytes.byteOffset + fittedDbfBytes.byteLength));
+  assert.equal(new Set(fittedDbf.fields.map((f) => f.name.toUpperCase())).size, fittedDbf.fields.length);
+  assert.equal(dbfText(fittedDbf, 0, 'PLINE'), 'src-01');
+  assert.equal(dbfText(fittedDbf, 0, 'tYpE'), 'source-type-1');
+  assert.equal(dbfText(fittedDbf, 0, 'LABEL'), 'München');
+  assert.ok(fittedDbf.fields.some((f) => f.name.toUpperCase() === 'RADIUS'));
+  const fittedShapeBytes = fittedFiles.find((f) => f.name === 'fit.shp').data;
+  const fittedShape = parseShp(fittedShapeBytes.buffer.slice(fittedShapeBytes.byteOffset, fittedShapeBytes.byteOffset + fittedShapeBytes.byteLength));
+  assert.deepEqual(fittedShape.polylines.flatMap((line) => line.pts), fittedRecords.flatMap((record) => record.parts[0]));
+  assert.deepEqual([...fittedFiles.find((f) => f.name === 'fit.cpg').data], [...cpg]);
+  assert.deepEqual([...fittedFiles.find((f) => f.name === 'fit.shp.xml').data], [...metadata]);
+});
+
+test('partial polygon subset fails rather than changing ring topology', () => {
+  const polygon = { parts: [
+    [[0, 0], [5, 0], [5, 5], [0, 0]],
+    [[1, 1], [2, 1], [2, 2], [1, 1]],
+  ], attrs: {} };
+  const { shp } = buildShapefile([polygon], 5);
+  const sourceShape = parseShp(shp.buffer);
+  assert.throws(() => zipInputSubset(sourceShape, null, sourceShape.polylines, [0]), /shell\/hole topology/);
+});
+
+test('partial Z/M subsets fail explicitly while complete records and fitted warnings retain source context', async () => {
+  const xy = buildShapefile([{ parts: [
+    [[0, 0], [1, 0]],
+    [[2, 0], [3, 0]],
+  ] }]).shp;
+  const sourceView = new DataView(xy.buffer);
+  const oldLength = sourceView.getInt32(104) * 2, pointCount = sourceView.getInt32(148, true);
+  const content = xy.slice(108, 108 + oldLength), zContent = new Uint8Array(oldLength + 16 + pointCount * 8);
+  zContent.set(content); const zView = new DataView(zContent.buffer);
+  zView.setInt32(0, 13, true);
+  zView.setFloat64(oldLength, 1, true); zView.setFloat64(oldLength + 8, 2, true);
+  for (let i = 0; i < pointCount; i++) zView.setFloat64(oldLength + 16 + i * 8, i + 1, true);
+  const zShp = new Uint8Array(xy.length + zContent.length - oldLength), zShpView = new DataView(zShp.buffer);
+  zShp.set(xy.subarray(0, 100)); zShp.set(xy.subarray(100, 108), 100); zShp.set(zContent, 108);
+  zShpView.setInt32(24, zShp.length / 2);
+  zShpView.setInt32(32, 13, true);
+  zShpView.setInt32(104, zContent.length / 2);
+  const sourceShape = parseShp(zShp.buffer);
+  assert.throws(() => zipInputSubset(sourceShape, null, sourceShape.polylines, [0]), /discard Z\/M coordinates/);
+  const full = zipInputSubset(sourceShape, null, sourceShape.polylines, [0, 1]);
+  const fullFiles = await readZip(full.archive.buffer), roundTrip = fullFiles.find((f) => f.name === 'input.shp').data;
+  const parsed = parseShp(roundTrip.buffer.slice(roundTrip.byteOffset, roundTrip.byteOffset + roundTrip.byteLength));
+  assert.deepEqual([...parsed.records[0].content], [...sourceShape.records[0].content]);
+  const fitted = zipShapefile([{ parts: [[[0, 0], [1, 0]]], attrs: {} }], FIT_FIELDS, null, 'fit',
+    { sourceShapeType: 13, returnWarnings: true });
+  assert.match(fitted.warnings.join(' '), /XY-only.*Z\/M ordinates/);
 });
 
 test('zip reader rejects unsupported compression instead of silently omitting files', async () => {

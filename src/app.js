@@ -1,13 +1,14 @@
 import { ALGORITHMS, PARAM_DEFS, defaultParams, fitDataset, fitPolyline, segmentPoints } from './fitting.js';
 import { generateSynthetic } from './synthetic.js';
 import { autotune } from './tune.js';
-import { FIT_FIELDS, parseShp, zipShapefile } from './shapefile.js';
+import { FIT_FIELDS, parseDbf, parseShp, zipInputSubset, zipShapefile } from './shapefile.js';
 import { readZip } from './zip.js';
 import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, segmentClosestPoint } from './view.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
 let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, unit = 1, prj = null;
+let sourceShape = null, sourceDbf = null, sourceCompanions = [];
 let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
 let viewport = null, baseScale = 1, selected = null, drag = null;
 let included = new Set(), fitIndices = [];
@@ -82,8 +83,9 @@ function setupParameters() {
   }
 }
 
-function setData(next, name, projection = null) {
+function setData(next, name, projection = null, originalShape = null, originalDbf = null, companions = []) {
   data = next; prj = projection;
+  sourceShape = originalShape; sourceDbf = originalDbf; sourceCompanions = companions;
   viewport = null; selected = null;
   included = new Set(data.map((_, i) => i));
   const points = data.flatMap((p) => p.pts);
@@ -344,17 +346,32 @@ function exportAction(fn) {
   try {
     if (!results[algorithm]) throw new Error('Wait for fitting to finish.');
     if (!fitIndices.length) throw new Error('Select at least one input element to export.');
-    fn(); updateMessage();
+    const warning = fn(); if (warning) message(warning); else updateMessage();
   }
   catch (e) { message(`Export failed: ${e.message}`); }
 }
 $('dlJson').onclick = () => exportAction(() => download(JSON.stringify({ algorithm, params, polylines: results[algorithm].per.map((r, i) => ({ name: data[fitIndices[i]].name, sourceIndex: fitIndices[i], segments: r.segs })) }, null, 2), 'fit.json', 'application/json'));
-$('dlIn').onclick = () => exportAction(() => download(zipShapefile(fitIndices.map((i) => ({ parts: [data[i].pts], attrs: { PLINE: i + 1 } })), FIT_FIELDS, prj, 'input'), 'input.zip', 'application/zip'));
+$('dlIn').onclick = () => exportAction(() => {
+  if (sourceShape) {
+    const result = zipInputSubset(sourceShape, sourceDbf, data, fitIndices, sourceCompanions, 'input');
+    download(result.archive, 'input.zip', 'application/zip');
+    return result.warnings.join(' ');
+  }
+  download(zipShapefile(fitIndices.map((i) => ({ parts: [data[i].pts], attrs: { PLINE: i + 1 } })), FIT_FIELDS, null, 'input'), 'input.zip', 'application/zip');
+});
 $('dlFit').onclick = () => exportAction(() => {
-  const records = results[algorithm].per.flatMap((r, i) => r.segs.map((s) => ({
-    parts: [segmentPoints(s, params.tol / 4)], attrs: { PLINE: fitIndices[i] + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.connector ? null : s.err },
-  })));
-  download(zipShapefile(records, FIT_FIELDS, prj, 'fit'), 'fit.zip', 'application/zip');
+  const records = results[algorithm].per.flatMap((r, i) => {
+    const source = data[fitIndices[i]];
+    return r.segs.map((s) => ({
+      parts: [segmentPoints(s, params.tol / 4)], sourceRecordIndex: source.sourceRecordIndex,
+      attrs: { PLINE: (source.sourceRecordIndex ?? fitIndices[i]) + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.connector ? null : s.err },
+    }));
+  });
+  const result = zipShapefile(records, FIT_FIELDS, prj, 'fit', {
+    sourceDbf, companions: sourceCompanions, sourceShapeType: sourceShape?.shapeType, returnWarnings: true,
+  });
+  download(result.archive, 'fit.zip', 'application/zip');
+  return result.warnings.join(' ');
 });
 
 $('file').addEventListener('change', async (event) => {
@@ -365,10 +382,20 @@ $('file').addEventListener('change', async (event) => {
     else entries = await Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
     const shapes = entries.filter((f) => f.name.toLowerCase().endsWith('.shp'));
     if (shapes.length !== 1) throw new Error('Select exactly one .shp file (or a zip containing one).');
-    const shp = shapes[0], base = shp.name.slice(0, -4).toLowerCase();
-    const projection = entries.find((f) => f.name.toLowerCase() === `${base}.prj`);
-    const buffer = shp.data.buffer.slice(shp.data.byteOffset, shp.data.byteOffset + shp.data.byteLength);
-    setData(parseShp(buffer).polylines, shp.name, projection ? new TextDecoder().decode(projection.data) : null);
+    const shp = shapes[0], stem = shp.name.slice(0, -4), lowerStem = stem.toLowerCase();
+    const sourceShape = parseShp(shp.data.buffer.slice(shp.data.byteOffset, shp.data.byteOffset + shp.data.byteLength));
+    const dbfEntry = entries.find((f) => f.name.toLowerCase() === `${lowerStem}.dbf`);
+    const sourceDbf = dbfEntry
+      ? parseDbf(dbfEntry.data.buffer.slice(dbfEntry.data.byteOffset, dbfEntry.data.byteOffset + dbfEntry.data.byteLength))
+      : null;
+    if (sourceDbf && sourceDbf.records.length !== sourceShape.records.length) {
+      throw new Error(`The DBF has ${sourceDbf.records.length} rows but the SHP has ${sourceShape.records.length} records; their attributes cannot be safely matched.`);
+    }
+    const companions = entries.filter((f) => f.name.toLowerCase().startsWith(`${lowerStem}.`))
+      .filter((f) => !['.shp', '.shx', '.dbf'].includes(f.name.slice(stem.length).toLowerCase()))
+      .map((f) => ({ suffix: f.name.slice(stem.length), data: f.data }));
+    const projection = companions.find((f) => f.suffix.toLowerCase() === '.prj');
+    setData(sourceShape.polylines, shp.name, projection?.data || null, sourceShape, sourceDbf, companions);
   } catch (e) { message(`Upload failed: ${e.message}`); }
   finally { event.target.value = ''; }
 });
