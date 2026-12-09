@@ -1,16 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateSynthetic } from '../src/synthetic.js';
-import { defaultParams, fitDataset, fitPolyline, Fitter, finalizeSegments, segmentPoints } from '../src/fitting.js';
+import { defaultParams, fitDataset, fitPolyline, fittedJsonObjects, Fitter, finalizeSegments, inputSegmentCount, segmentPoints } from '../src/fitting.js';
 import { connectSegments } from '../src/continuity.js';
 import { arcPolylineDeviation } from '../src/arc-deviation.js';
 import { segmentDistance } from '../src/view.js';
-import { buildShapefile, parseDbf, parseShp, zipInputSubset, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
+import { buildShapefile, fittedShapeRecords, parseDbf, parseShp, zipInputSubset, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
 import { makeZip, readZip } from '../src/zip.js';
 import { autotune } from '../src/tune.js';
 
 const data = generateSynthetic();
 const params = defaultParams(1);
+
+test('input segment counts include a closed seam exactly once', () => {
+  const pts = [[0, 0], [1, 0], [1, 1]];
+  assert.equal(inputSegmentCount({ pts, closed: false }), 2);
+  assert.equal(inputSegmentCount({ pts, closed: true }), 3);
+  assert.equal(inputSegmentCount({ pts: [...pts, pts[0]], closed: true }), 3);
+  assert.equal(inputSegmentCount({ pts: [], closed: false }), 0);
+});
 
 test('all algorithms keep points within tolerance and beat raw point count', () => {
   for (const algo of ['greedy', 'splitmerge', 'dp']) {
@@ -99,7 +107,7 @@ test('noisy fitted arcs have endpoints on their circles and preserve closed seam
   pts[pts.length - 1] = pts[0].slice();
   const p = { ...params, tol: 0.01, outliers: 0 };
   for (const algo of ['greedy', 'splitmerge', 'dp']) {
-    const { segs } = fitPolyline(algo, pts, p, false, true);
+    const { segs } = fitPolyline(algo, pts, p, true);
     assert.ok(segs.some((s) => s.type === 'arc'));
     assert.deepEqual([segs[0].x0, segs[0].y0], [segs.at(-1).x1, segs.at(-1).y1]);
     for (const s of segs.filter((segment) => segment.type === 'arc')) {
@@ -137,14 +145,6 @@ test('dataset fitting can use isolated per-object arc settings and tolerances', 
   assert.ok(fitting.per[0].segs.every((segment) => segment.tol === 0.005));
   assert.ok(fitting.per[1].segs.every((segment) => segment.type === 'line'));
   assert.ok(fitting.per[1].segs.every((segment) => segment.tol === 0.02));
-});
-
-test('recording produces animation steps', () => {
-  for (const algo of ['greedy', 'splitmerge', 'dp']) {
-    const r = fitPolyline(algo, data[0].pts, params, true);
-    assert.ok(r.steps.length > 5);
-    assert.equal(r.steps.at(-1).segs.length, r.segs.length);
-  }
 });
 
 test('shapefile + zip round trip', async () => {
@@ -264,6 +264,65 @@ test('partial polygon subset fails rather than changing ring topology', () => {
   const { shp } = buildShapefile([polygon], 5);
   const sourceShape = parseShp(shp.buffer);
   assert.throws(() => zipInputSubset(sourceShape, null, sourceShape.polylines, [0]), /shell\/hole topology/);
+});
+
+test('fitted polygon records retain one closed multipart object and its source metadata', async () => {
+  const sourceRecords = [
+    { parts: [
+      [[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]],
+      [[2, 2], [2, 3], [3, 3], [3, 2], [2, 2]],
+    ], attrs: { LABEL: 'First' } },
+    { parts: [[[20, 0], [25, 0], [25, 5], [20, 5], [20, 0]]], attrs: { LABEL: 'Second' } },
+  ];
+  const fields = [{ name: 'LABEL', type: 'C', length: 10 }];
+  const original = zipShapefile(sourceRecords, fields, null, 'source', { shapeType: 5 });
+  const files = await readZip(original.buffer);
+  const shapeBytes = files.find((f) => f.name === 'source.shp').data;
+  const dbfBytes = files.find((f) => f.name === 'source.dbf').data;
+  const sourceShape = parseShp(shapeBytes.buffer.slice(shapeBytes.byteOffset, shapeBytes.byteOffset + shapeBytes.byteLength));
+  const sourceDbf = parseDbf(dbfBytes.buffer.slice(dbfBytes.byteOffset, dbfBytes.byteOffset + dbfBytes.byteLength));
+  const indices = [2, 1, 0], selected = indices.map((i) => sourceShape.polylines[i]);
+  const fit = fitDataset('greedy', selected, { ...params, tol: 0.02 });
+  const records = fittedShapeRecords(sourceShape.polylines, indices, fit, sourceShape);
+  assert.equal(records.length, 2);
+  assert.equal(records[0].parts.length, 2);
+  assert.equal(records[1].parts.length, 1);
+  for (const record of records) for (const ring of record.parts) {
+    assert.deepEqual(ring[0], ring[ring.length - 1]);
+  }
+  const output = zipShapefile(records, FIT_FIELDS, null, 'fit', { shapeType: 5, sourceDbf });
+  const outputFiles = await readZip(output.buffer);
+  const outShapeBytes = outputFiles.find((f) => f.name === 'fit.shp').data;
+  const outDbfBytes = outputFiles.find((f) => f.name === 'fit.dbf').data;
+  const outShape = parseShp(outShapeBytes.buffer.slice(outShapeBytes.byteOffset, outShapeBytes.byteOffset + outShapeBytes.byteLength));
+  const outDbf = parseDbf(outDbfBytes.buffer.slice(outDbfBytes.byteOffset, outDbfBytes.byteOffset + outDbfBytes.byteLength));
+  assert.equal(outShape.shapeType, 5);
+  assert.equal(outShape.records.length, 2);
+  assert.deepEqual(outShape.records.map((r) => r.parts.length), [2, 1]);
+  assert.equal(dbfText(outDbf, 0, 'LABEL'), 'First');
+  assert.equal(dbfText(outDbf, 1, 'LABEL'), 'Second');
+  const json = fittedJsonObjects(sourceShape.polylines, indices, fit, sourceShape);
+  assert.equal(json.length, 2);
+  const multipart = json.find((object) => object.sourceRecordIndex === 0);
+  assert.deepEqual(multipart.parts.map((part) => part.sourcePartIndex), [0, 1]);
+  assert.ok(multipart.parts.every((part) => part.closed));
+  const onePartFit = fitDataset('greedy', [sourceShape.polylines[0]], { ...params, tol: 0.02 });
+  assert.throws(() => fittedShapeRecords(sourceShape.polylines, [0], onePartFit, sourceShape), /shell\/hole topology/);
+  assert.throws(() => fittedJsonObjects(sourceShape.polylines, [0], onePartFit, sourceShape), /shell\/hole topology/);
+});
+
+test('closed polyline shapefile parts stay closed and open parts remain open', () => {
+  const parts = [
+    [[0, 0], [2, 0], [2, 2], [0, 0]],
+    [[4, 0], [5, 0], [5, 1]],
+  ];
+  const sourceShape = parseShp(buildShapefile([{ parts }]).shp.buffer);
+  assert.deepEqual(sourceShape.polylines.map((p) => p.closed), [true, false]);
+  const fit = fitDataset('greedy', sourceShape.polylines, { ...params, tol: 0.02 });
+  const [record] = fittedShapeRecords(sourceShape.polylines, [0, 1], fit, sourceShape);
+  assert.equal(record.parts.length, 2);
+  assert.deepEqual(record.parts[0][0], record.parts[0].at(-1));
+  assert.notDeepEqual(record.parts[1][0], record.parts[1].at(-1));
 });
 
 test('partial Z/M subsets fail explicitly while complete records and fitted warnings retain source context', async () => {
@@ -429,7 +488,7 @@ test('architectural right-angle walls retain their corners instead of becoming a
   const polygon = { name: 'orthogonal room', pts, closed: true };
   const p = { ...params, tol: 0.01, outliers: 0, minArcPts: 6 };
   for (const algo of ['greedy', 'splitmerge', 'dp']) {
-    const fit = fitPolyline(algo, pts, p, false, true), fitter = new Fitter(pts, p, true);
+    const fit = fitPolyline(algo, pts, p, true), fitter = new Fitter(pts, p, true);
     assert.ok(fitter.corners.length >= 4, `${algo} detected corners: ${fitter.corners}`);
     assert.ok(fit.segs.every((s) => s.type === 'line'), `${algo} must not round square corners`);
     assert.ok(!fit.segs.some((s) => fitter.hasCorner(s.i, s.j)), `${algo} segment crosses a corner`);
@@ -482,7 +541,7 @@ test('duplicate vertices and large coordinates preserve strict closed joins', ()
     [base + 2, base + 2], [base, base + 2], [base, base]];
   const p = { ...params, tol: 0.02 };
   for (const algo of ['greedy', 'splitmerge', 'dp']) {
-    const segments = fitPolyline(algo, pts, p, false, true).segs;
+    const segments = fitPolyline(algo, pts, p, true).segs;
     assert.ok(segments.every((s) => s.ok && s.err <= p.tol));
     for (let i = 0; i < segments.length; i++) {
       const current = segments[i], next = segments[(i + 1) % segments.length];

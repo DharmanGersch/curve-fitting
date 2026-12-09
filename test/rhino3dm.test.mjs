@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import initializeRhino3dm from '../vendor/rhino3dm/rhino3dm.module.js';
 import { exportFitted3dm, exportInput3dm, read3dm } from '../src/rhino3dm.js';
+import { defaultParams, fitDataset } from '../src/fitting.js';
 
 const wasm = await readFile(new URL('../vendor/rhino3dm/rhino3dm.wasm', import.meta.url));
 const rhino = await initializeRhino3dm({ wasmBinary: wasm });
@@ -61,6 +62,7 @@ test('3DM import extracts horizontal curves and reports unsupported geometry', (
   assert.deepEqual(parsed.polylines[0].pts[0], [base + 0.125, base + 1]);
   assert.equal(parsed.polylines[1].pts.length, 65);
   assert.equal(parsed.polylines[2].pts.length, 3);
+  assert.deepEqual(parsed.polylines.map((line) => line.sourceSegmentCount), [1, 1, 2]);
 });
 
 test('3DM input subset retains exact selected objects, units, layers, and attributes', () => {
@@ -89,7 +91,7 @@ test('3DM input subset retains exact selected objects, units, layers, and attrib
   }
 });
 
-test('fitted 3DM output uses native curves and preserves source attributes and coordinate context', () => {
+test('fitted 3DM output joins native curves and preserves source attributes and coordinate context', () => {
   const { model, base, layerIndex } = createSourceModel();
   const bytes = model.toByteArray().slice();
   model.destroy();
@@ -101,7 +103,8 @@ test('fitted 3DM output uses native curves and preserves source attributes and c
     per: [{
       segs: [
         { type: 'line', x0: base + 0.125, y0: base + 1, x1: base + 5.125, y1: base + 1, err: 0.0001 },
-        { type: 'arc', cx: base + 100, cy: base + 20, r: 2, a0: 0, sweep: Math.PI, err: 0.0002 },
+        { type: 'arc', cx: base + 5.125, cy: base + 3, r: 2, a0: -Math.PI / 2, sweep: Math.PI / 2,
+          x0: base + 5.125, y0: base + 1, x1: base + 7.125, y1: base + 3, err: 0.0002 },
       ],
     }],
   }, 0.0001);
@@ -110,20 +113,21 @@ test('fitted 3DM output uses native curves and preserves source attributes and c
 
   const output = decode(fitted.bytes);
   try {
-    assert.equal(output.objects().count, 2);
+    assert.equal(output.objects().count, 1);
     assert.equal(output.settings().modelUnitSystem, rhino.UnitSystem.Millimeters);
     assert.equal(output.layers().get(layerIndex).name, 'Walls');
-    const line = output.objects().get(0), arc = output.objects().get(1);
-    assert.ok(line.geometry() instanceof rhino.LineCurve);
-    assert.equal(arc.geometry().isArc(), true);
-    assert.equal(line.attributes().getUserString('SourceMarker'), 'line');
-    assert.equal(line.attributes().getUserString('CopilotFit.Type'), 'author value');
-    assert.equal(arc.attributes().getUserString('CopilotFit.Type'), 'author value');
-    assert.equal(arc.attributes().getUserString('CopilotFit.Radius'), '2');
-    assert.equal(arc.attributes().getUserString('CopilotFit.SweepDegrees'), '180');
-    assert.equal(Number(line.geometry().pointAtStart[0]), base + 0.125);
-    assert.equal(Number(line.geometry().pointAtStart[2]), 4);
-    assert.ok(Math.abs(arc.geometry().tryGetArc().radius - 2) < 0.005);
+    const object = output.objects().get(0), curve = object.geometry();
+    assert.ok(curve instanceof rhino.PolyCurve);
+    assert.equal(curve.segmentCount, 2);
+    assert.equal(curve.isClosed, false);
+    assert.equal(curve.segmentCurve(1).isArc(), true);
+    assert.equal(object.attributes().getUserString('SourceMarker'), 'line');
+    assert.equal(object.attributes().getUserString('CopilotFit.Type'), 'author value');
+    assert.equal(object.attributes().getUserString('CopilotFit.SourceObjectId'), parsed.polylines[0].sourceObjectId);
+    assert.equal(object.attributes().getUserString('CopilotFit.MaxDeviation'), '0.0002');
+    assert.equal(Number(curve.pointAtStart[0]), base + 0.125);
+    assert.equal(Number(curve.pointAtStart[2]), 4);
+    assert.ok(Math.abs(curve.segmentCurve(1).tryGetArc().radius - 2) < 0.005);
   } finally {
     output.destroy();
   }
@@ -131,11 +135,13 @@ test('fitted 3DM output uses native curves and preserves source attributes and c
 
 test('fitted full circles export as native Rhino circles', () => {
   const { model, base } = createSourceModel();
+  model.objects().addCircle(new rhino.Circle([base + 50, base + 50, 4], 3), new rhino.ObjectAttributes());
   const bytes = model.toByteArray().slice();
   model.destroy();
   const parsed = read3dm(rhino, bytes);
-  const fitted = exportFitted3dm(rhino, { bytes, unsupportedCount: 0 }, parsed.polylines, [0], {
-    per: [{ segs: [{ type: 'arc', cx: base + 50, cy: base + 50, r: 3, a0: 0, sweep: 2 * Math.PI, err: 0 }]}],
+  const fitted = exportFitted3dm(rhino, { bytes, unsupportedCount: 0 }, parsed.polylines, [3], {
+    per: [{ segs: [{ type: 'arc', cx: base + 50, cy: base + 50, r: 3, a0: 0, sweep: 2 * Math.PI, err: 0,
+      x0: base + 53, y0: base + 50, x1: base + 53, y1: base + 50 }]}],
   });
 
   const output = decode(fitted.bytes);
@@ -145,6 +151,48 @@ test('fitted full circles export as native Rhino circles', () => {
   } finally {
     output.destroy();
   }
+});
+
+test('closed 3DM sources export as one closed polycurve and can be reimported', () => {
+    const model = new rhino.File3dm(), attrs = new rhino.ObjectAttributes();
+    attrs.setUserString('SourceMarker', 'closed');
+    model.objects().addCurve(new rhino.PolylineCurve([[0, 0, 3], [1, 0, 3], [2, 1, 3], [0, 0, 3]]), attrs);
+    const bytes = model.toByteArray().slice();
+    model.destroy();
+    const parsed = read3dm(rhino, bytes);
+    const segments = [
+      { type: 'line', x0: 0, y0: 0, x1: 1, y1: 0, err: 0 },
+      { type: 'arc', cx: 1, cy: 1, r: 1, a0: -Math.PI / 2, sweep: Math.PI / 2,
+        x0: 1, y0: 0, x1: 2, y1: 1, err: 0.01 },
+      { type: 'line', x0: 2, y0: 1, x1: 0, y1: 0, err: 0 },
+    ];
+    const fitted = exportFitted3dm(rhino, { bytes, unsupportedCount: 0 }, parsed.polylines, [0], {
+      per: [{ segs: segments }],
+    });
+    const output = decode(fitted.bytes);
+    try {
+      assert.equal(output.objects().count, 1);
+      const object = output.objects().get(0), curve = object.geometry();
+      assert.ok(curve instanceof rhino.PolyCurve);
+      assert.equal(curve.segmentCount, 3);
+      assert.equal(curve.isClosed, true);
+      assert.equal(curve.hasGap, false);
+      assert.equal(curve.segmentCurve(1).isArc(), true);
+      assert.equal(object.attributes().getUserString('SourceMarker'), 'closed');
+      assert.equal(object.attributes().getUserString('CopilotFit.MaxDeviation'), '0.01');
+      const reimported = read3dm(rhino, fitted.bytes);
+      assert.equal(reimported.polylines.length, 1);
+      assert.equal(reimported.polylines[0].closed, true);
+      assert.equal(reimported.polylines[0].sourceSegmentCount, 3);
+    } finally {
+      output.destroy();
+    }
+    assert.throws(() => exportFitted3dm(rhino, { bytes }, parsed.polylines, [0], {
+      per: [{ segs: segments.slice(0, 2) }],
+    }), /closed input object/);
+    assert.throws(() => exportFitted3dm(rhino, { bytes }, parsed.polylines, [0], {
+      per: [{ segs: [segments[0], segments[2]] }],
+    }), /disconnected/);
 });
 
 test('fitted connectors retain their maximum deviation metadata', () => {
@@ -159,6 +207,71 @@ test('fitted connectors retain their maximum deviation metadata', () => {
   const output = decode(fitted.bytes);
   try {
     assert.equal(output.objects().get(0).attributes().getUserString('CopilotFit.MaxDeviation'), '0.015');
+  } finally {
+    output.destroy();
+  }
+});
+
+test('fitted closed and open 3DM objects remain one-to-one after serialization', () => {
+  const model = new rhino.File3dm();
+  const attrs = (name) => {
+    const result = new rhino.ObjectAttributes();
+    result.name = name;
+    result.setUserString('SourceMarker', name);
+    return result;
+  };
+  const points = [[0, 0, 0], [1, 0, 0]];
+  for (let i = 1; i <= 20; i++) {
+    const theta = -Math.PI / 2 + i * Math.PI / 40;
+    points.push([1 + Math.cos(theta), 1 + Math.sin(theta), 0]);
+  }
+  points.push([0, 0, 0]);
+  model.objects().addCurve(new rhino.PolylineCurve(points), attrs('closed'));
+  model.objects().addCurve(new rhino.PolylineCurve([[5, 0, 0], [6, 0, 0], [6, 1, 0]]), attrs('open'));
+  const bytes = model.toByteArray().slice();
+  model.destroy();
+  const parsed = read3dm(rhino, bytes);
+  const fit = fitDataset('greedy', parsed.polylines, { ...defaultParams(1), tol: 0.02 });
+  assert.ok(fit.per[0].segs.some((s) => s.type === 'arc'));
+  const result = exportFitted3dm(rhino, { bytes }, parsed.polylines, [0, 1], fit);
+  const output = decode(result.bytes);
+  try {
+    assert.equal(output.objects().count, 2);
+    const objects = Array.from({ length: output.objects().count }, (_, i) => output.objects().get(i));
+    const closed = objects.find((object) => object.attributes().getUserString('SourceMarker') === 'closed');
+    const open = objects.find((object) => object.attributes().getUserString('SourceMarker') === 'open');
+    assert.ok(closed && open);
+    assert.equal(closed.geometry().isClosed, true);
+    assert.equal(closed.geometry().hasGap, false);
+    assert.equal(open.geometry().isClosed, false);
+    assert.deepEqual(read3dm(rhino, result.bytes).polylines.map((line) => line.closed).sort(), [false, true]);
+  } finally {
+    output.destroy();
+  }
+});
+
+test('joined clockwise Rhino arcs retain their direction and endpoints', () => {
+  const model = new rhino.File3dm();
+  model.objects().addCurve(new rhino.PolylineCurve([[1, 0, 0], [2, -1, 0], [3, -1, 0]]), new rhino.ObjectAttributes());
+  const bytes = model.toByteArray().slice();
+  model.destroy();
+  const parsed = read3dm(rhino, bytes);
+  const fitted = exportFitted3dm(rhino, { bytes }, parsed.polylines, [0], {
+    per: [{ segs: [
+      { type: 'arc', cx: 1, cy: -1, r: 1, a0: Math.PI / 2, sweep: -Math.PI / 2,
+        x0: 1, y0: 0, x1: 2, y1: -1, err: 0 },
+      { type: 'line', x0: 2, y0: -1, x1: 3, y1: -1, err: 0 },
+    ] }],
+  });
+  const output = decode(fitted.bytes);
+  try {
+    const curve = output.objects().get(0).geometry();
+    assert.equal(curve.hasGap, false);
+    assert.deepEqual(curve.pointAtStart, [1, 0, 0]);
+    assert.deepEqual(curve.pointAtEnd, [3, -1, 0]);
+    const arc = curve.segmentCurve(0);
+    assert.ok(arc.tangentAtStart[0] > 0.99);
+    assert.ok(arc.tangentAtEnd[1] < -0.99);
   } finally {
     output.destroy();
   }

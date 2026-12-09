@@ -22,9 +22,8 @@ Adjacent primitives are joined at nearby intersections, with tangent joins attem
 within tolerance. Arc endpoints lie on the fitted circle and may differ from the input vertices.
 If no suitable join is found, a straight connector bridges the endpoints. Connectors are counted as
 segments, checked against the corresponding source vertex or seam edge, shown in red, flagged in JSON,
-and exported with shapefile `TYPE` set to `join`. Noncompliant segments are refitted as source edges.
-Closed input polylines are also joined at their seam. Animation shows the fitting steps followed by
-the final continuity pass.
+and included in the joined output object. Noncompliant segments are refitted as source edges.
+Closed input polylines are also joined at their seam.
 
 | Algorithm | Idea | Trade-off |
 |-----------|------|-----------|
@@ -41,22 +40,26 @@ A static site (no build step or server-side dependencies):
 
 - Synthetic noisy scene loaded by default (noise, outliers, spacing and seed are adjustable).
 - **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles, or `.3dm` Rhino models; **download** fitted results
-  as zipped shapefiles (arcs discretised, with `TYPE`/`RADIUS`/`SWEEP_DEG`/`MAX_ERR` attributes), as
-  native-curve 3DM files, or as JSON with true arc parameters. Selected input elements can also be exported
+  as zipped shapefiles (arcs discretised), as native-curve 3DM files, or as JSON with true arc parameters.
+  Each selected source object produces one joined output object; polygon records retain their rings as
+  parts and open curves remain open. Shapefile `MAX_ERR` and 3DM `CopilotFit.MaxDeviation` describe
+  the maximum deviation of the whole fitted object. Radius and sweep metadata apply only to single arcs.
+  JSON represents multipart records with a `parts` array. Selected input elements can also be exported
   in the source format. The fitting list controls fitting and every export; excluded outlines and points
   are faded in the canvas. Arc discretisation uses the remaining deviation budget and reports an error
   if too many points would be needed. Input subsets retain the
   original XY coordinates, DBF fields/values, and recognized companion metadata; fitted outputs copy the
-  matching source DBF row to each generated segment and add fit fields only when their names do not collide.
+  matching source DBF row to each generated object and add fit fields only when their names do not collide.
   `.prj`, `.qpj`, `.cpg`, `.shp.xml`, `.dbt`, `.fpt`, `.qml`, and `.sld` companions are copied unchanged.
   Spatial indexes are rebuilt or omitted with a warning, and unknown companions are named in an export
   warning. Partial polygon-ring selection and partial Z/M input export are rejected rather than exported
   with changed topology or dropped dimensions. Fitted output is XY-only; Z/M inputs are accompanied by
   an explicit warning when fitted ordinates are exported.
-- For `.3dm`, horizontal line, circular-arc, and polyline curves are selectable and fitted in their original
+- For `.3dm`, horizontal line, circular-arc, polyline, and supported joined polycurve objects are selectable and fitted in their original
   project XY coordinates. Document units, source layers, and source object attributes/user strings are
-  retained; fitted segments are written as native Rhino lines, arcs, or circles with collision-safe
-  `CopilotFit.*` user strings. Selected-input export retains the chosen source objects and document
+  retained; fitted lines and arcs are joined into one native Rhino polycurve per input object (or a native
+  circle for a complete circle), with collision-safe `CopilotFit.*` user strings including the source
+  object ID. Selected-input export retains the chosen source objects and document
   context. The app is 2D: objects outside the XY plane and non-curve geometry are reported and omitted
   from exports. rhino3dm reserializes the document, so output is not byte-identical and plug-in-specific
   data not understood by rhino3dm may not survive. Fitted exports warn when a conservative floating-point
@@ -74,12 +77,16 @@ A static site (no build step or server-side dependencies):
   **Reset object settings** restores the shared defaults without changing other elements.
 - Sharp turns are preserved as breakpoints, so fitted arcs cannot span detected architectural corners.
   Straight simplification keeps original endpoints and is accepted only within the maximum deviation.
+- Imported objects start outside the fitting list. Select the objects to fit, add them to the list,
+  choose an algorithm, and press **Fit selected objects**. Fitting runs in a worker and **Stop fitting**
+  cancels it; changing the list or fit settings invalidates existing results. Input subsets can be exported
+  without fitting. No fitting or tuning starts automatically on import.
 - **Auto-tune**: random search plus local refinement finds parameters giving few segments within your
   deviation budget and fidelity weighting. Tune an individual object to
   avoid imposing its fit settings on other objects. Search is heuristic.
-- **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
-  segments on a chosen polyline.
-- Live comparison table: segments, lines/arcs, RMS and max error, time.
+- **Input vs fitted segments** compares source edge and fitted primitive counts per object and in total.
+  Closed source seams and fitted connectors count as segments; native 3DM arcs count as one source
+  segment even though they are sampled for fitting.
 - **Selection and navigation**: drag a window in Select mode to select objects: left-to-right requires
   full containment, while right-to-left selects crossing objects. Shift/Ctrl/Meta adds to the selection;
   Alt removes from it. Use **+** and **−** to add selected objects to or remove them from the fitting list.
@@ -104,7 +111,8 @@ Changes appear on the live site only after they reach the configured Pages sourc
 
 ## Layout
 
-- `src/fitting.js` – fitter and the three algorithms (with step recording)
+- `src/fitting.js` – fitter and the three algorithms
+- `src/compute-worker.js` – cancellable fitting and tuning outside the UI thread
 - `src/view.js` – viewport transforms, measurements and geometry picking
 - `src/tune.js` – auto-tuning
 - `src/shapefile.js`, `src/zip.js` – shapefile/DBF/zip IO

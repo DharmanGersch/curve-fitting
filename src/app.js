@@ -1,7 +1,6 @@
-import { ALGORITHMS, PARAM_DEFS, defaultParams, fitDataset, fitPolyline, segmentPoints } from './fitting.js';
+import { ALGORITHMS, PARAM_DEFS, defaultParams, fittedJsonObjects, inputSegmentCount } from './fitting.js';
 import { generateSynthetic } from './synthetic.js';
-import { autotune } from './tune.js';
-import { FIT_FIELDS, parseDbf, parseShp, zipInputSubset, zipShapefile } from './shapefile.js';
+import { FIT_FIELDS, parseDbf, parseShp, fittedShapeRecords, zipInputSubset, zipShapefile } from './shapefile.js';
 import { readZip } from './zip.js';
 import { exportFitted3dm, exportInput3dm, loadRhino3dm, read3dm } from './rhino3dm.js';
 import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, objectsInWindow, pickPolyline } from './view.js';
@@ -10,11 +9,10 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
 let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, paramsByObject = new Map(), parameterObjectIndex = null, unit = 1, prj = null;
 let sourceShape = null, sourceDbf = null, sourceCompanions = [], source3dm = null, sourceWarnings = [];
-let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
+let tuning = false, fitting = false, revision = 0, activeWorker = null, rejectWorker = null;
 let viewport = null, baseScale = 1, selected = null, drag = null;
 let included = new Set(), selectedObjects = new Set(), fitIndices = [], canvasMode = 'select';
 const synth = { seed: 7, sigma: 0.008, outlierRate: 0.003, spacing: 0.05 };
-const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 const message = (text) => { $('msg').textContent = text; };
 
 function control(parent, label, value, min, max, step, change, allowExpand = false) {
@@ -72,13 +70,14 @@ function paramsForScope() {
 function renderParameterScopes() {
   const select = $('paramScope'); select.replaceChildren();
   const global = document.createElement('option'); global.value = ''; global.textContent = 'All objects (global defaults)'; select.append(global);
-  data.forEach((polyline, index) => {
+  for (const index of selectedIndices()) {
+    const polyline = data[index];
     const option = document.createElement('option');
     option.value = String(index);
     const customized = paramsByObject.has(index) ? ' — custom settings' : '';
     option.textContent = `${polyline.name || `Polyline ${index + 1}`} (${index + 1})${customized}`;
     select.append(option);
-  });
+  }
   select.value = parameterObjectIndex === null ? '' : String(parameterObjectIndex);
 }
 
@@ -91,7 +90,7 @@ function setupParameters() {
   for (const [key, info] of Object.entries(ALGORITHMS)) {
     const b = document.createElement('button'); b.textContent = info.name;
     b.classList.toggle('on', key === algorithm);
-    b.addEventListener('click', () => { algorithm = key; params = paramsForScope(); clearAnimation(); setupParameters(); updateMessage(); draw(); table(); });
+    b.addEventListener('click', () => { algorithm = key; params = paramsForScope(); setupParameters(); updateMessage(); updateControls(); draw(); table(); });
     $('algoTabs').append(b);
   }
   $('algoBlurb').textContent = ALGORITHMS[algorithm].blurb;
@@ -108,7 +107,7 @@ function setupParameters() {
           renderParameterScopes();
           $('resetObject').disabled = false;
         }
-        recompute();
+        invalidateFits();
       });
       label.append(input, document.createTextNode(def.label)); $('sliders').append(label);
     } else {
@@ -129,39 +128,43 @@ function setupParameters() {
           renderParameterScopes();
           $('resetObject').disabled = false;
         }
-        recompute();
+        invalidateFits();
       }, def.key === 'tol');
     }
   }
 }
 
 function setData(next, name, projection = null, originalShape = null, originalDbf = null, companions = [], original3dm = null) {
+  cancelWorker();
+  revision++;
   data = next; prj = projection;
   sourceShape = originalShape; sourceDbf = originalDbf; sourceCompanions = companions;
   source3dm = original3dm; sourceWarnings = original3dm?.warnings || [];
   paramsByObject = new Map(); parameterObjectIndex = null;
   viewport = null; selected = null;
-  included = new Set(data.map((_, i) => i));
+  included = new Set();
   selectedObjects = new Set();
-  const points = data.flatMap((p) => p.pts);
+  fitIndices = []; results = {};
+  let pointCount = 0;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const [x, y] of points) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+  for (const polyline of data) for (const [x, y] of polyline.pts) {
+    pointCount++; minX = Math.min(minX, x); minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+  }
   unit = Math.max(maxX - minX, maxY - minY) / 30 || 1;
   paramsByAlgo = Object.fromEntries(Object.keys(ALGORITHMS).map((key) => [key, defaultParams(unit)]));
   params = paramsByAlgo[algorithm];
   renderParameterScopes();
   $('dataInfo').textContent = original3dm
-    ? `${name}: ${data.length} supported objects, ${points.length} points, ${original3dm.unitName}`
-    : `${name}: ${data.length} polylines, ${points.length} points`;
+    ? `${name}: ${data.length} supported objects, ${pointCount} points, ${original3dm.unitName}`
+    : `${name}: ${data.length} polylines, ${pointCount} points`;
   $('dlFit').textContent = original3dm ? '⬇ Fitted (.3dm)' : '⬇ Fitted (.zip shp)';
   $('dlIn').textContent = original3dm ? '⬇ Input subset (.3dm)' : '⬇ Input (.zip shp)';
-  $('aPoly').replaceChildren();
-  data.forEach((p, i) => { const o = document.createElement('option'); o.value = i; o.textContent = p.name || `Polyline ${i + 1}`; $('aPoly').append(o); });
-  renderElements(); setupParameters(); recompute();
+  renderElements(); setupParameters(); updateMessage(); updateControls(); table(); draw();
 }
 
 function selectedIndices() {
-  return data.map((_, i) => i).filter((i) => included.has(i));
+  return [...included].sort((a, b) => a - b);
 }
 
 function renderElements() {
@@ -193,60 +196,125 @@ function selectObjects(indices, additive = false, subtract = false) {
 
 function setIncluded(next) {
   included = next;
-  selected = null; clearAnimation(); renderElements(); recompute();
+  if (parameterObjectIndex !== null && !included.has(parameterObjectIndex)) parameterObjectIndex = null;
+  selected = null; renderElements(); renderParameterScopes(); setupParameters(); invalidateFits();
 }
 
 function selectedPolylines() {
   return selectedIndices().map((i) => data[i]);
 }
 
-async function recompute() {
-  const current = ++revision;
+function runWorker(kind, payload, onProgress) {
+  if (activeWorker) return Promise.reject(new Error('Another computation is already running.'));
+  return new Promise((resolve, reject) => {
+    let worker;
+    try { worker = new Worker(new URL('./compute-worker.js', import.meta.url), { type: 'module' }); }
+    catch (error) { reject(error); return; }
+    activeWorker = worker; rejectWorker = reject;
+    const finish = () => { if (activeWorker === worker) { activeWorker = null; rejectWorker = null; } worker.terminate(); };
+    worker.onmessage = ({ data: result }) => {
+      if (activeWorker !== worker) return;
+      if (result.type === 'progress') onProgress?.(result.value);
+      else if (result.type === 'result') { finish(); resolve(result.value); }
+      else if (result.type === 'error') { finish(); reject(new Error(result.message)); }
+    };
+    worker.onerror = (event) => { if (activeWorker === worker) { finish(); reject(new Error(event.message || 'The compute worker failed.')); } };
+    worker.onmessageerror = () => { if (activeWorker === worker) { finish(); reject(new Error('The compute worker returned an invalid message.')); } };
+    try { worker.postMessage({ kind, ...payload }); }
+    catch (error) { finish(); reject(error); }
+  });
+}
+
+function cancelWorker() {
+  if (!activeWorker) return;
+  const worker = activeWorker, reject = rejectWorker;
+  activeWorker = null; rejectWorker = null;
+  worker.terminate(); reject(new Error('Stopped'));
+}
+
+function invalidateFits() {
+  revision++;
+  cancelWorker();
   fitIndices = selectedIndices();
-  const fittingData = fitIndices.map((i) => data[i]);
-  results = {}; clearAnimation(); table(); draw(); message('Fitting…');
-  await frame();
+  results = {};
+  updateMessage(); updateControls(); table(); draw();
+}
+
+async function compute() {
+  if (!fitIndices.length || fitting || tuning) return;
+  const current = revision, key = algorithm, indices = fitIndices.slice();
+  const polylines = indices.map((i) => ({ pts: data[i].pts, closed: data[i].closed }));
+  const settings = indices.map((i) => ({ ...(paramsByObject.get(i)?.[key] || paramsByAlgo[key]) }));
+  delete results[key]; fitting = true; updateControls(); table(); draw();
+  message(`Fitting ${ALGORITHMS[key].name}: 0/${indices.length} objects…`);
+  let succeeded = false;
   try {
-    const next = {};
-    for (const key of Object.keys(ALGORITHMS)) {
-      if (current !== revision) return;
-      next[key] = fitDataset(key, fittingData, (_, index) => paramsByObject.get(fitIndices[index])?.[key] || paramsByAlgo[key]);
-      await frame();
-    }
+    const result = await runWorker('fit', { algorithm: key, polylines, params: settings },
+      (progress) => message(`Fitting ${ALGORITHMS[key].name}: ${Math.round(progress * indices.length)}/${indices.length} objects…`));
     if (current !== revision) return;
-    results = next; updateMessage(); table(); draw();
-  } catch (e) { message(`Fitting failed: ${e.message}`); }
+    results[key] = result; succeeded = true; table(); draw();
+  } catch (e) {
+    if (current === revision) message(e.message === 'Stopped' ? 'Fitting stopped.' : `Fitting failed: ${e.message}`);
+  } finally {
+    fitting = false;
+    if (succeeded || current !== revision) updateMessage();
+    updateControls();
+  }
 }
 
 function updateMessage() {
+  if (fitting || tuning) return;
   const notices = sourceWarnings.slice();
   if (!fitIndices.length) {
-    notices.push('Select at least one input element to fit and export.');
-    message(notices.join(' '));
-    return;
+    notices.push('Select objects on the canvas and add them to the fitting list.');
+  } else if (!results[algorithm]) {
+    notices.push('Press Fit selected objects to compute the chosen algorithm.');
   }
   message(notices.join(' '));
+}
+
+function updateControls() {
+  const busy = fitting || tuning, hasObjects = fitIndices.length > 0;
+  $('fit').disabled = busy || !hasObjects;
+  $('fitStop').disabled = !fitting;
+  $('tuneSel').disabled = $('tuneAll').disabled = busy || !hasObjects;
+  $('tuneStop').disabled = !tuning;
+  $('tuneObject').disabled = busy || parameterObjectIndex === null;
+  $('resetObject').disabled = busy || parameterObjectIndex === null || !paramsByObject.has(parameterObjectIndex);
+  $('dlIn').disabled = busy || !hasObjects;
+  $('dlFit').disabled = $('dlJson').disabled = busy || !results[algorithm];
 }
 
 function table() {
   const el = $('cmp'); el.replaceChildren();
   const head = document.createElement('tr');
-  for (const text of ['Algorithm', 'Segments', 'Lines', 'Arcs', 'RMS', 'Max deviation', 'Time (ms)']) {
+  for (const text of ['Object', 'Input segments', 'Fitted segments', 'Change']) {
     const th = document.createElement('th'); th.textContent = text; head.append(th);
   }
   const thead = document.createElement('thead'); thead.append(head); el.append(thead);
-  const body = document.createElement('tbody');
-  for (const [key, info] of Object.entries(ALGORITHMS)) {
-    if (!results[key]) continue;
-    const s = results[key].stats, row = document.createElement('tr');
-    row.classList.toggle('sel', key === algorithm);
-    for (const value of [info.name, s.segs, s.lines, s.arcs, s.rms.toPrecision(3), s.maxErr.toPrecision(3), s.ms.toFixed(1)]) {
+  const result = results[algorithm], body = document.createElement('tbody');
+  let inputTotal = 0, outputTotal = 0;
+  const change = (input, output) => input ? `${((output - input) * 100 / input).toFixed(1)}%` : '—';
+  fitIndices.forEach((index, i) => {
+    const input = inputSegmentCount(data[index]), output = result?.per[i].segs.length;
+    inputTotal += input; if (output != null) outputTotal += output;
+    const row = document.createElement('tr');
+    for (const value of [data[index].name || `Polyline ${index + 1}`, input, output ?? 'Not fitted', output == null ? '—' : change(input, output)]) {
       const td = document.createElement('td'); td.textContent = value; row.append(td);
     }
-    row.addEventListener('click', () => { algorithm = key; params = paramsForScope(); clearAnimation(); setupParameters(); updateMessage(); table(); draw(); });
     body.append(row);
-  }
+  });
   el.append(body);
+  if (fitIndices.length) {
+    const foot = document.createElement('tfoot'), row = document.createElement('tr');
+    for (const value of ['Total', inputTotal, result ? outputTotal : 'Not fitted', result ? change(inputTotal, outputTotal) : '—']) {
+      const td = document.createElement('td'); td.textContent = value; row.append(td);
+    }
+    foot.append(row); el.append(foot);
+  }
+  $('cmpSummary').textContent = !fitIndices.length ? 'Add objects to the fitting list to compare them.'
+    : result ? `${ALGORITHMS[algorithm].name}: ${inputTotal} input segments → ${outputTotal} fitted segments (including connectors). Max deviation ${result.stats.maxErr.toPrecision(3)} input units.`
+      : `${inputTotal} input segments across ${fitIndices.length} selected objects. Choose an algorithm and press Fit selected objects.`;
 }
 
 function draw() {
@@ -266,7 +334,7 @@ function draw() {
     ctx.stroke();
   });
   ctx.globalAlpha = 1;
-  if ($('aPts').checked) {
+  if ($('showPoints').checked) {
     for (let i = 0; i < data.length; i++) {
       ctx.globalAlpha = included.has(i) ? 0.55 : 0.07;
       ctx.fillStyle = '#c4ccd5';
@@ -314,12 +382,7 @@ function draw() {
 }
 
 function visibleSegments() {
-  const index = Number($('aPoly').value);
-  return fitIndices.flatMap((dataIndex, i) => {
-    const result = results[algorithm]?.per[i];
-    if (!result) return [];
-    return animation && dataIndex === index ? animation.steps[animation.index]?.segs || [] : result.segs;
-  });
+  return results[algorithm]?.per.flatMap((result) => result.segs) || [];
 }
 
 function objectDeviations() {
@@ -414,53 +477,21 @@ canvas.addEventListener('keydown', (event) => {
   event.preventDefault();
 });
 
-function clearAnimation() {
-  clearInterval(timer); timer = null; animation = null;
-  $('aToggle').textContent = '▶ Animate'; $('aSlider').value = 0; $('aSlider').max = 0;
-  $('aMsg').textContent = 'Press Animate to watch the selected algorithm work through the selected polyline.';
-}
-function showStep(index) {
-  if (!animation) return;
-  animation.index = Math.max(0, Math.min(index, animation.steps.length - 1));
-  $('aSlider').value = animation.index;
-  $('aMsg').textContent = `${animation.index + 1}/${animation.steps.length}: ${animation.steps[animation.index].msg}${animation.truncated ? ' (some trials omitted)' : ''}`;
-  draw();
-}
-function startAnimation() {
-  if (!animation) {
-    const index = Number($('aPoly').value);
-    if (!included.has(index)) {
-      $('aMsg').textContent = 'Select this input element before animating its fit.';
-      return;
-    }
-    const polyline = data[index];
-    const result = fitPolyline(algorithm, polyline.pts, paramsByObject.get(index)?.[algorithm] || paramsByAlgo[algorithm], true, polyline.closed);
-    if (!result.steps.length) return;
-    animation = { steps: result.steps, truncated: result.truncated, index: 0 };
-    $('aSlider').max = result.steps.length - 1; showStep(0);
-  }
-  if (timer) { clearInterval(timer); timer = null; $('aToggle').textContent = '▶ Animate'; return; }
-  if (animation.index === animation.steps.length - 1) showStep(0);
-  $('aToggle').textContent = '⏸ Pause';
-  timer = setInterval(() => {
-    if (animation.index >= animation.steps.length - 1) { clearInterval(timer); timer = null; $('aToggle').textContent = '▶ Animate'; return; }
-    showStep(animation.index + 1);
-  }, Math.max(20, 600 - Number($('aSpeed').value) * 5.7));
-}
-
 function download(bytes, name, type) {
   const url = URL.createObjectURL(new Blob([bytes], { type })), a = document.createElement('a');
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-async function exportAction(fn) {
+async function exportAction(fn, requireFit = true) {
   try {
-    if (!results[algorithm]) throw new Error('Wait for fitting to finish.');
     if (!fitIndices.length) throw new Error('Select at least one input element to export.');
+    if (requireFit && !results[algorithm]) throw new Error('Fit the selected objects before exporting.');
     const warning = await fn(); if (warning) message(warning); else updateMessage();
   }
   catch (e) { message(`Export failed: ${e.message}`); }
 }
-$('dlJson').onclick = () => exportAction(() => download(JSON.stringify({ algorithm, params, polylines: results[algorithm].per.map((r, i) => ({ name: data[fitIndices[i]].name, sourceIndex: fitIndices[i], segments: r.segs })) }, null, 2), 'fit.json', 'application/json'));
+$('dlJson').onclick = () => exportAction(() => download(JSON.stringify({
+  algorithm, params, polylines: fittedJsonObjects(data, fitIndices, results[algorithm], sourceShape),
+}, null, 2), 'fit.json', 'application/json'));
 $('dlIn').onclick = () => exportAction(() => {
   if (source3dm) {
     return loadRhino3dm().then((rhino) => {
@@ -475,7 +506,7 @@ $('dlIn').onclick = () => exportAction(() => {
     return result.warnings.join(' ');
   }
   download(zipShapefile(fitIndices.map((i) => ({ parts: [data[i].pts], attrs: { PLINE: i + 1 } })), FIT_FIELDS, null, 'input'), 'input.zip', 'application/zip');
-});
+}, false);
 $('dlFit').onclick = () => exportAction(() => {
   if (source3dm) {
     return loadRhino3dm().then((rhino) => {
@@ -484,20 +515,10 @@ $('dlFit').onclick = () => exportAction(() => {
       return result.warnings.join(' ');
     });
   }
-  const records = results[algorithm].per.flatMap((r, i) => {
-    const source = data[fitIndices[i]];
-    return r.segs.map((s) => {
-      const tolerance = s.tol ?? params.tol;
-      const points = segmentPoints(s, s.type === 'arc' ? Math.min(tolerance / 4, tolerance - s.err) : tolerance / 4);
-      const approximation = s.type === 'arc' ? 2 * s.r * Math.sin(s.sweep / (4 * (points.length - 1))) ** 2 : 0;
-      return {
-        parts: [points], sourceRecordIndex: source.sourceRecordIndex,
-        attrs: { PLINE: (source.sourceRecordIndex ?? fitIndices[i]) + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.err + approximation },
-      };
-    });
-  });
+  const records = fittedShapeRecords(data, fitIndices, results[algorithm], sourceShape);
   const result = zipShapefile(records, FIT_FIELDS, prj, 'fit', {
-    sourceDbf, companions: sourceCompanions, sourceShapeType: sourceShape?.shapeType, returnWarnings: true,
+    sourceDbf, companions: sourceCompanions, sourceShapeType: sourceShape?.shapeType,
+    shapeType: sourceShape && [5, 15, 25].includes(sourceShape.shapeType) ? 5 : 3, returnWarnings: true,
   });
   download(result.archive, 'fit.zip', 'application/zip');
   return result.warnings.join(' ');
@@ -543,39 +564,35 @@ $('file').addEventListener('change', async (event) => {
 });
 
 async function tune(keys, objectIndex = null) {
-  if (tuning) return;
+  if (tuning || fitting) return;
   if (objectIndex === null && !fitIndices.length) { $('tuneMsg').textContent = 'Select at least one input element to tune.'; return; }
-  tuning = true; stopTune = false; $('tuneStop').disabled = false; $('tuneSel').disabled = $('tuneAll').disabled = true;
-  $('tuneObject').disabled = $('resetObject').disabled = true;
+  tuning = true; updateControls();
   const startRevision = revision;
   const targets = objectIndex === null ? selectedPolylines() : [data[objectIndex]];
-  let finalStats = null;
+  const tuned = [];
   try {
     for (const key of keys) {
       const objectName = objectIndex === null ? '' : `${data[objectIndex].name || `Polyline ${objectIndex + 1}`} · `;
       $('tuneMsg').textContent = `Tuning ${objectName}${ALGORITHMS[key].name}…`;
-      await frame();
-      const base = objectIndex === null ? paramsByAlgo[key] : objectParams(objectIndex, key);
-      const result = await autotune(key, targets, base, { unit, iterations: 40,
-        shouldStop: () => stopTune || revision !== startRevision,
-        onProgress: (progress) => { $('tuneProg').value = progress; } });
-      if (stopTune || revision !== startRevision) break;
+      const base = objectIndex === null ? paramsByAlgo[key] : (paramsByObject.get(objectIndex)?.[key] || paramsByAlgo[key]);
+      const result = await runWorker('tune', { algorithm: key, polylines: targets, params: { ...base }, unit },
+        (progress) => { $('tuneProg').value = progress; });
+      if (revision !== startRevision) return;
+      tuned.push({ key, result });
+    }
+    for (const { key, result } of tuned) {
       if (objectIndex === null) paramsByAlgo[key] = result.params;
-      else paramsByObject.get(objectIndex)[key] = result.params;
+      else { objectParams(objectIndex, key); paramsByObject.get(objectIndex)[key] = result.params; }
       if (key === algorithm && (objectIndex === null ? parameterObjectIndex === null : parameterObjectIndex === objectIndex)) {
         params = result.params;
       }
-      finalStats = result.stats;
     }
-    if (stopTune || revision !== startRevision) $('tuneMsg').textContent = 'Tuning stopped.';
-    else if (objectIndex === null) $('tuneMsg').textContent = 'Tuning complete for selected-object defaults.';
-    else $('tuneMsg').textContent = `${data[objectIndex].name || `Polyline ${objectIndex + 1}`} tuned (${finalStats?.segs ?? 0} segments); other objects are unchanged.`;
-    renderParameterScopes(); setupParameters(); recompute();
-  } catch (e) { $('tuneMsg').textContent = `Tuning failed: ${e.message}`; }
+    if (objectIndex === null) $('tuneMsg').textContent = 'Tuning complete. Press Fit selected objects to apply the new settings.';
+    else $('tuneMsg').textContent = `${data[objectIndex].name || `Polyline ${objectIndex + 1}`} tuned; press Fit selected objects to apply the new settings.`;
+    renderParameterScopes(); setupParameters(); invalidateFits();
+  } catch (e) { $('tuneMsg').textContent = e.message === 'Stopped' ? 'Tuning stopped.' : `Tuning failed: ${e.message}`; }
   finally {
-    tuning = false; $('tuneStop').disabled = true; $('tuneSel').disabled = $('tuneAll').disabled = false;
-    $('tuneObject').disabled = parameterObjectIndex === null;
-    $('resetObject').disabled = parameterObjectIndex === null || !paramsByObject.has(parameterObjectIndex);
+    tuning = false; updateMessage(); updateControls();
   }
 }
 $('btnSynth').onclick = () => setData(generateSynthetic(synth), 'Synthetic');
@@ -583,9 +600,11 @@ $('addSelected').onclick = () => setIncluded(new Set([...included, ...selectedOb
 $('removeSelected').onclick = () => setIncluded(new Set([...included].filter((i) => !selectedObjects.has(i))));
 $('selectAll').onclick = () => setIncluded(new Set(data.map((_, i) => i)));
 $('selectNone').onclick = () => setIncluded(new Set());
+$('fit').onclick = compute;
+$('fitStop').onclick = cancelWorker;
 $('paramScope').onchange = () => {
   parameterObjectIndex = $('paramScope').value === '' ? null : Number($('paramScope').value);
-  params = paramsForScope(); clearAnimation(); setupParameters(); recompute();
+  params = paramsForScope(); setupParameters(); updateControls();
 };
 $('btnReset').onclick = () => {
   if (parameterObjectIndex === null) {
@@ -598,7 +617,7 @@ $('btnReset').onclick = () => {
     }
     params = paramsForScope();
   }
-  renderParameterScopes(); setupParameters(); recompute();
+  renderParameterScopes(); setupParameters(); invalidateFits();
 };
 $('tuneSel').onclick = () => tune([algorithm]);
 $('tuneAll').onclick = () => tune(Object.keys(ALGORITHMS));
@@ -610,14 +629,9 @@ $('resetObject').onclick = () => {
   if (parameterObjectIndex === null) return;
   paramsByObject.delete(parameterObjectIndex); params = paramsForScope();
   $('tuneMsg').textContent = 'Object-specific settings cleared; global defaults are restored for this object.';
-  renderParameterScopes(); setupParameters(); recompute();
+  renderParameterScopes(); setupParameters(); invalidateFits();
 };
-$('tuneStop').onclick = () => { stopTune = true; };
-$('aToggle').onclick = startAnimation;
-$('aBack').onclick = () => showStep((animation?.index || 0) - 1);
-$('aFwd').onclick = () => showStep((animation?.index || 0) + 1);
-$('aSlider').oninput = (e) => showStep(Number(e.target.value));
-$('aPoly').onchange = () => { clearAnimation(); draw(); };
-$('aPts').onchange = draw;
+$('tuneStop').onclick = cancelWorker;
+$('showPoints').onchange = draw;
 window.addEventListener('resize', draw);
 setupSynthetic(); setData(generateSynthetic(synth), 'Synthetic');
