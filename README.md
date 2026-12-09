@@ -63,11 +63,16 @@ A static site (no build step or server-side dependencies):
   source coordinate units; values are never automatically converted. If coordinates are in metres,
   `0.001` means 1 mm. For other coordinate systems, the number means that system's units. Default
   parameter suggestions scale to the data extent, but an entered maximum-deviation value is used directly.
+- The algorithm parameter scope can be set to **global defaults** or an individual input element.
+  Object-specific settings (including **Allow arcs**, minimum arc sweep/points, and maximum arc radius)
+  override only that object's defaults. **Tune object** stores a tuned result for that element and algorithm;
+  **Reset object settings** restores the shared defaults without changing other elements.
 - Sharp turns of at least 35 degrees are preserved as breakpoints, so fitted arcs cannot span architectural
   corners. Straight simplification keeps original endpoints and is accepted only when the finite fitted
   segment stays within the maximum-deviation tolerance, apart from the configured outlier allowance.
-- **Auto-tune**: random search plus local refinement finds the parameters giving the fewest segments within
-  your deviation budget, subject to the outlier allowance and fidelity weighting. It is a heuristic search.
+- **Auto-tune**: random search plus local refinement finds parameters giving few segments within your
+  deviation budget, subject to the outlier allowance and fidelity weighting. Tune an individual object to
+  avoid imposing its fit settings on other objects. Search is heuristic.
 - **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
   segments on a chosen polyline.
 - Live comparison table: segments, lines/arcs, RMS and max error, time.

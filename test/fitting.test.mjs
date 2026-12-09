@@ -33,6 +33,17 @@ test('recovers a clean circle as a single arc', () => {
   assert.ok(Math.abs(r.segs[0].r - 3) < 1e-6);
 });
 
+test('dataset fitting can use isolated per-object arc settings and tolerances', () => {
+  const points = Array.from({ length: 60 }, (_, k) => [3 * Math.cos(k / 10), 3 * Math.sin(k / 10)]);
+  const fitting = fitDataset('dp', [{ pts: points }, { pts: points }], (_, index) => ({
+    ...params, tol: index ? 0.01 : 1e-4, outliers: 0, allowArcs: !index, minArcPts: 3,
+  }));
+  assert.ok(fitting.per[0].segs.every((segment) => segment.type === 'arc'));
+  assert.ok(fitting.per[0].segs.every((segment) => segment.tol === 1e-4));
+  assert.ok(fitting.per[1].segs.every((segment) => segment.type === 'line'));
+  assert.ok(fitting.per[1].segs.every((segment) => segment.tol === 0.01));
+});
+
 test('recording produces animation steps', () => {
   for (const algo of ['greedy', 'splitmerge', 'dp']) {
     const r = fitPolyline(algo, data[0].pts, params, true);

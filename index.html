@@ -40,6 +40,8 @@
       <h2>Algorithm</h2>
       <div id="algoTabs" class="tabs"></div>
       <p id="algoBlurb" class="note"></p>
+      <label class="row">Fit settings for <select id="paramScope"></select></label>
+      <p class="note">Object settings override global defaults only for that element. Use this to adjust arc fitting without changing other objects.</p>
       <div id="sliders"></div>
       <div class="row"><button id="btnReset">Reset parameters</button></div>
     </section>
@@ -49,10 +51,12 @@
       <div class="row">
         <button id="tuneSel">Tune selected</button>
         <button id="tuneAll">Tune all</button>
+        <button id="tuneObject" disabled>Tune object</button>
+        <button id="resetObject" disabled>Reset object settings</button>
         <button id="tuneStop" disabled>Stop</button>
       </div>
       <progress id="tuneProg" value="0" max="1"></progress>
-      <p id="tuneMsg" class="note">Searches the algorithm parameters (and a tolerance up to the current “Max deviation”) for the fewest segments.</p>
+      <p id="tuneMsg" class="note">Tunes selected defaults, or choose one object in the fit-settings scope to tune only that object. Search is heuristic and respects the maximum deviation.</p>
     </section>
   </aside>
   <main>
