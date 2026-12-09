@@ -62,3 +62,62 @@ export function pickSegment(segments, p, tolerance) {
   }
   return selected;
 }
+
+function pointInBox(p, box) {
+  return p[0] >= box.minX && p[0] <= box.maxX && p[1] >= box.minY && p[1] <= box.maxY;
+}
+
+function edgeIntersectsBox(a, b, box) {
+  let low = 0, high = 1;
+  for (const [origin, delta, min, max] of [
+    [a[0], b[0] - a[0], box.minX, box.maxX],
+    [a[1], b[1] - a[1], box.minY, box.maxY],
+  ]) {
+    if (!delta) { if (origin < min || origin > max) return false; continue; }
+    let first = (min - origin) / delta, last = (max - origin) / delta;
+    if (first > last) [first, last] = [last, first];
+    low = Math.max(low, first); high = Math.min(high, last);
+    if (low > high) return false;
+  }
+  return true;
+}
+
+export function objectsInWindow(polylines, first, last, crossing) {
+  const box = { minX: Math.min(first[0], last[0]), maxX: Math.max(first[0], last[0]),
+    minY: Math.min(first[1], last[1]), maxY: Math.max(first[1], last[1]) };
+  const indices = [];
+  polylines.forEach(({ pts, closed }, index) => {
+    if (!pts.length) return;
+    if (!crossing) {
+      if (pts.every((p) => pointInBox(p, box))) indices.push(index);
+      return;
+    }
+    if (pts.some((p) => pointInBox(p, box)) ||
+        pts.some((p, k) => k && edgeIntersectsBox(pts[k - 1], p, box)) ||
+        (closed && edgeIntersectsBox(pts[pts.length - 1], pts[0], box))) indices.push(index);
+  });
+  return indices;
+}
+
+export function pickPolyline(polylines, p, tolerance) {
+  let best = -1, distance = tolerance, inside = -1, insideArea = Infinity;
+  polylines.forEach(({ pts, closed }, index) => {
+    if (!pts.length) return;
+    let contains = false, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const count = closed ? pts.length : pts.length - 1;
+    for (let k = 0; k < pts.length; k++) {
+      const a = pts[k];
+      minX = Math.min(minX, a[0]); minY = Math.min(minY, a[1]);
+      maxX = Math.max(maxX, a[0]); maxY = Math.max(maxY, a[1]);
+      if (k >= count) continue;
+      const b = pts[(k + 1) % pts.length];
+      const d = segmentDistance({ type: 'line', x0: a[0], y0: a[1], x1: b[0], y1: b[1] }, p);
+      if (d <= distance) { distance = d; best = index; }
+      if (closed && ((a[1] > p[1]) !== (b[1] > p[1])) &&
+          p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) contains = !contains;
+    }
+    const area = (maxX - minX) * (maxY - minY);
+    if (contains && area < insideArea) { inside = index; insideArea = area; }
+  });
+  return best >= 0 ? best : inside;
+}

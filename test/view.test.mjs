@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fitView, toScreen, toWorld, zoomView, panView, segmentLength, segmentDistance, pickSegment } from '../src/view.js';
+import { fitView, toScreen, toWorld, zoomView, panView, segmentLength, segmentDistance, pickSegment, objectsInWindow, pickPolyline } from '../src/view.js';
 
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 const line = { type: 'line', x0: 0, y0: 0, x1: 3, y1: 4 };
@@ -47,4 +47,27 @@ test('picking uses finite lines and arc sweeps, including clockwise and full cir
   assert.ok(segmentDistance(clockwise, [0, 2]) > 2);
   close(segmentDistance({ ...arc, sweep: 2 * Math.PI }, [-2, 0]), 0);
   close(segmentDistance({ ...line, x1: 0, y1: 0 }, [3, 4]), 5);
+});
+
+test('window selection distinguishes containment from crossing edges', () => {
+  const objects = [
+    { pts: [[1, 1], [2, 2]] },
+    { pts: [[-5, 1.5], [5, 1.5]] },
+    { pts: [[5, 5], [6, 6]] },
+    { pts: [[-2, -2], [4, -2], [4, 4], [-2, 4]], closed: true },
+  ];
+  assert.deepEqual(objectsInWindow(objects, [0, 0], [3, 3], false), [0]);
+  assert.deepEqual(objectsInWindow(objects, [0, 0], [3, 3], true), [0, 1]);
+  assert.deepEqual(objectsInWindow(objects, [-3, -1], [-1, 1], true), [3]);
+});
+
+test('click selection picks nearby edges and the smallest containing closed object', () => {
+  const objects = [
+    { pts: [[0, 0], [10, 0], [10, 10], [0, 10]], closed: true },
+    { pts: [[2, 2], [4, 2], [4, 4], [2, 4]], closed: true },
+    { pts: [[12, 0], [12, 10]] },
+  ];
+  assert.equal(pickPolyline(objects, [3, 3], 0.1), 1);
+  assert.equal(pickPolyline(objects, [12.05, 5], 0.1), 2);
+  assert.equal(pickPolyline(objects, [20, 20], 0.1), -1);
 });

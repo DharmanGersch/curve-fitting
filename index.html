@@ -19,12 +19,15 @@
       <div class="row"><span id="dataInfo">Synthetic</span></div>
       <p class="note">Deviation and measurements use source coordinate units. If coordinates are metres, 0.001 units is 1 mm; other files may use different units.</p>
       <div id="synthControls"></div>
-      <h2>Input elements</h2>
+      <h2>Fitting list</h2>
       <div class="row">
-        <button id="selectAll">Select all</button>
-        <button id="selectNone">Select none</button>
+        <button id="addSelected" aria-label="Add selected objects to fitting list" title="Add selected objects">+</button>
+        <button id="removeSelected" aria-label="Remove selected objects from fitting list" title="Remove selected objects">-</button>
+        <button id="selectAll">Add all</button>
+        <button id="selectNone">Clear list</button>
       </div>
-      <div id="elements"></div>
+      <p class="note">Select objects on the canvas or in the list, then use + or - to add or remove them.</p>
+      <div id="elements" aria-label="Objects in fitting list"></div>
       <div class="row">
         <button id="btnSynth">Regenerate synthetic</button>
         <label class="btn">Upload .shp / .3dm / .zip<input id="file" type="file" accept=".shp,.zip,.prj,.shx,.dbf,.3dm" multiple hidden></label>
@@ -61,15 +64,17 @@
   </aside>
   <main>
     <div id="stage">
-      <canvas id="view" tabindex="0" aria-label="Fitted geometry. Drag to pan, scroll or press plus and minus to zoom. Arrow keys pan, F fits view. Click a segment to inspect it."></canvas>
+      <canvas id="view" tabindex="0" aria-label="Fitted geometry. Drag to select objects, Shift adds and Alt removes from the selection. Middle-drag pans; scroll zooms. Arrow keys pan and F fits the view."></canvas>
       <div id="legend"></div>
       <div id="viewTools" role="group" aria-label="View navigation">
         <button id="zoomIn" aria-label="Zoom in">+</button>
         <button id="zoomOut" aria-label="Zoom out">-</button>
         <button id="fitView">Fit view</button>
-        <label><input id="showDeviation" type="checkbox"> Show max deviation</label>
+        <button id="selectMode" aria-pressed="true">Select</button>
+        <button id="panMode" aria-pressed="false">Pan</button>
+        <label><input id="showDeviation" type="checkbox" checked> Show object deviations</label>
       </div>
-      <div id="selection" role="status">Click a fitted segment to inspect it. Drag to pan; scroll to zoom.</div>
+      <div id="selection" role="status">Drag to select objects; use + or - in the fitting list.</div>
       <div id="deviationInfo" role="status" hidden></div>
     </div>
     <div id="anim">

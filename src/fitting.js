@@ -4,8 +4,9 @@
 //   splitmerge - recursive split at the worst point, then merge neighbours
 //   dp         - dynamic programming with bounded candidate search and penalties
 
-import { connectSegments } from './continuity.js';
+import { connectSegments, reassessSegment } from './continuity.js';
 import { arcPolylineDeviation } from './arc-deviation.js';
+import { segmentClosestPoint } from './view.js';
 
 const TWO_PI = Math.PI * 2;
 
@@ -13,7 +14,6 @@ const TWO_PI = Math.PI * 2;
 // by (extent / 30) when data is loaded so any unit system (m, mm, ft) works.
 export const PARAM_DEFS = [
   { key: 'tol', label: 'Max deviation (input units)', min: 0.000001, max: 0.3, def: 0.03, scale: true, log: true, algos: ['greedy', 'splitmerge', 'dp'], global: true, help: 'Distance in source coordinate units. If coordinates are metres, 0.001 units equals 1 mm.' },
-  { key: 'outliers', label: 'Outlier allowance', min: 0, max: 0.2, def: 0.02, step: 0.005, algos: ['greedy', 'splitmerge', 'dp'], tunable: true, help: 'Fraction of points allowed to exceed the deviation for lines. Arcs must also meet the deviation along every input edge.' },
   { key: 'allowArcs', label: 'Allow arcs', type: 'bool', def: true, algos: ['greedy', 'splitmerge', 'dp'], help: 'Disable to fit straight lines only.' },
   { key: 'minArcPts', label: 'Min arc points', min: 3, max: 40, def: 6, step: 1, int: true, algos: ['greedy', 'splitmerge', 'dp'], tunable: true },
   { key: 'minSweep', label: 'Min arc sweep (°)', min: 1, max: 90, def: 10, step: 1, algos: ['greedy', 'splitmerge', 'dp'], tunable: true, help: 'Flatter arcs are treated as lines.' },
@@ -36,13 +36,15 @@ export function defaultParams(unit = 1) {
   return p;
 }
 
-function findCorners(pts, closed) {
-  const n = pts.length, window = Math.min(3, Math.floor((n - 1) / 2));
+function findCorners(pts, closed, tolerance) {
+  const duplicateEnd = closed && pts.length > 1 &&
+    pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1];
+  const n = pts.length - (duplicateEnd ? 1 : 0), window = Math.min(3, Math.floor((n - 1) / 2));
   if (window < 1) return [];
-  const angleAt = (i) => {
+  const angleAt = (i, span = window) => {
     const index = (k) => closed ? (k % n + n) % n : k;
-    if (!closed && (i < window || i + window >= n)) return 0;
-    const before = pts[index(i - window)], corner = pts[i], after = pts[index(i + window)];
+    if (!closed && (i < span || i + span >= n)) return 0;
+    const before = pts[index(i - span)], corner = pts[i], after = pts[index(i + span)];
     const a = [corner[0] - before[0], corner[1] - before[1]];
     const b = [after[0] - corner[0], after[1] - corner[1]];
     const al = Math.hypot(...a), bl = Math.hypot(...b);
@@ -65,7 +67,14 @@ function findCorners(pts, closed) {
     }
     if (peak) candidates.push([i, angle]);
   }
-  return candidates.map(([i]) => i).sort((a, b) => a - b);
+  const corners = new Set(candidates.map(([i]) => i));
+  for (let i = closed ? 0 : 1; i < (closed ? n : n - 1); i++) {
+    const before = pts[(i - 1 + n) % n], after = pts[(i + 1) % n], p = pts[i];
+    if (Math.min(Math.hypot(p[0] - before[0], p[1] - before[1]),
+      Math.hypot(after[0] - p[0], after[1] - p[1])) >= 2 * tolerance &&
+      angleAt(i, 1) >= Math.PI / 3) corners.add(i);
+  }
+  return [...corners].sort((a, b) => a - b);
 }
 
 function wrapAngle(a) {
@@ -88,7 +97,7 @@ export class Fitter {
     this.p = params;
     const n = (this.n = pts.length);
     this.pts = pts;
-    this.corners = findCorners(pts, closed);
+    this.corners = findCorners(pts, closed, params.tol);
     const cornerSet = new Set(this.corners);
     this.cornerPrefix = new Uint32Array(n + 1);
     for (let i = 0; i < n; i++) this.cornerPrefix[i + 1] = this.cornerPrefix[i] + (cornerSet.has(i) ? 1 : 0);
@@ -114,16 +123,30 @@ export class Fitter {
 
   // Common acceptance test. dist(k) -> residual of point k.
   assess(i, j, dist) {
-    const m = j - i + 1, allowed = Math.ceil(this.p.outliers * Math.max(m - 2, 0)), tol = this.p.tol;
-    let over = 0, maxIn = 0, ss = 0, worst = 0;
+    const m = j - i + 1, tol = this.p.tol;
+    let maxIn = 0, ss = 0, maxIndex = i;
     for (let k = i; k <= j; k++) {
       const d = dist(k);
-      if (d > tol) {
-        if (d > worst) worst = d;
-        if (++over > allowed) return { ok: false, err: worst, rms: 0, ss: 0 };
-      } else { if (d > maxIn) maxIn = d; ss += d * d; }
+      if (!Number.isFinite(d) || d > tol) return { ok: false, err: d, rms: 0, ss: 0 };
+      if (d > maxIn) { maxIn = d; maxIndex = k; }
+      ss += d * d;
     }
-    return { ok: true, err: maxIn, rms: Math.sqrt(ss / m), ss };
+    return { ok: true, err: maxIn, rms: Math.sqrt(ss / m), ss, maxIndex };
+  }
+
+  assessLine(line) {
+    const assessment = this.assess(line.i, line.j, (k) => {
+      const p = this.pts[k], q = segmentClosestPoint(line, p);
+      return Math.hypot(p[0] - q[0], p[1] - q[1]);
+    });
+    if (!assessment.ok) return assessment;
+    let input = this.pts[assessment.maxIndex], fit = segmentClosestPoint(line, input);
+    let distance = assessment.err;
+    for (const [k, q] of [[line.i, [line.x0, line.y0]], [line.j, [line.x1, line.y1]]]) {
+      const d = Math.hypot(this.pts[k][0] - q[0], this.pts[k][1] - q[1]);
+      if (d > distance) { distance = d; input = this.pts[k]; fit = q; }
+    }
+    return { ...assessment, ok: distance <= this.p.tol, err: distance, deviation: { input, fit, distance } };
   }
 
   assessArc(arc) {
@@ -139,15 +162,8 @@ export class Fitter {
 
   fitLine(i, j) {
     const m = j - i + 1, [x0, y0] = this.pts[i], [x1, y1] = this.pts[j];
-    const dx = x1 - x0, dy = y1 - y0, length2 = dx * dx + dy * dy;
-    const residual = (k) => {
-      const [x, y] = this.pts[k], t = length2
-        ? Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / length2)) : 0;
-      return Math.hypot(x - x0 - t * dx, y - y0 - t * dy);
-    };
-    return {
-      ...this.assess(i, j, residual), type: 'line', i, j, cnt: m, x0, y0, x1, y1,
-    };
+    const line = { type: 'line', i, j, cnt: m, x0, y0, x1, y1 };
+    return { ...line, ...this.assessLine(line) };
   }
 
   fitArc(i, j) {
@@ -164,9 +180,8 @@ export class Fitter {
     let r = Math.sqrt(Math.max(sol[2] + cx * cx + cy * cy, 0));
     if (!isFinite(r) || r > this.p.maxRadius * 3 || r === 0) return null;
     // Cheap rejection: refinement rarely rescues a fit that is far off
-    const allowed = Math.ceil(this.p.outliers * Math.max(m - 2, 0)), lim = this.p.tol * 3;
-    let bad = 0;
-    for (let k = i; k <= j; k++) if (Math.abs(Math.hypot(X[k] - cx, Y[k] - cy) - r) > lim && ++bad > allowed) return null;
+    const lim = this.p.tol * 3;
+    for (let k = i; k <= j; k++) if (Math.abs(Math.hypot(X[k] - cx, Y[k] - cy) - r) > lim) return null;
     // Gauss-Newton refinement of the geometric (orthogonal) error
     for (let it = 0; it < 2; it++) {
       const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], g = [0, 0, 0];
@@ -333,13 +348,49 @@ function dpFit(f, n, p, rec) {
 
 const RUNNERS = { greedy, splitmerge: splitMerge, dp: dpFit };
 
+export function finalizeSegments(f, segments, closed = false) {
+  const sourceEdges = (s) => {
+    const edges = [];
+    for (let k = s.i; k < s.j; k++) edges.push(f.fitLine(k, k + 1));
+    if (!edges.length || edges.some((edge) => !edge.ok)) throw new Error('Cannot refit an invalid segment.');
+    return edges;
+  };
+  let base = segments.flatMap((s) => {
+    const checked = reassessSegment(s, f);
+    return checked ? [checked] : sourceEdges(s);
+  });
+  for (let attempt = 0; attempt <= f.n; attempt++) {
+    const joined = connectSegments(base, f, closed);
+    const invalid = joined.filter((s) => s.connector ? !s.ok : !reassessSegment(s, f));
+    if (!invalid.length) return joined;
+    const affected = new Set();
+    for (const s of invalid) {
+      base.forEach((candidate, index) => {
+        if (s.connector ? candidate.j === s.i || candidate.i === s.j
+          : candidate.i === s.i && candidate.j === s.j) affected.add(index);
+      });
+    }
+    let changed = false;
+    base = base.flatMap((s, index) => {
+      if (!affected.has(index)) return [s];
+      const edges = sourceEdges(s);
+      if (edges.length > 1 || s.type !== 'line' ||
+          s.x0 !== edges[0].x0 || s.y0 !== edges[0].y0 ||
+          s.x1 !== edges[0].x1 || s.y1 !== edges[0].y1) changed = true;
+      return edges;
+    });
+    if (!changed) throw new Error('Cannot join the fitted segments within the deviation.');
+  }
+  throw new Error('Could not validate the fitted segments within the deviation.');
+}
+
 export function fitPolyline(algo, pts, params, record = false, closed = false) {
   const t0 = performance.now();
   const rec = new Recorder(record);
   if (pts.length < 2) return { segs: [], steps: [], ms: 0, truncated: false };
   const f = new Fitter(pts, params, closed);
   const fitted = RUNNERS[algo](f, pts.length, params, rec);
-  const segs = connectSegments(fitted, f, closed);
+  const segs = finalizeSegments(f, fitted, closed);
   for (const segment of segs) segment.tol = params.tol;
   for (const step of rec.steps) for (const segment of step.segs) segment.tol = params.tol;
   rec.add('accept', 0, pts.length - 1, null, segs, 'join fitted segments');
@@ -371,8 +422,14 @@ export function summarize(per, polylines) {
 // Discretise a segment into points for display / shapefile export.
 export function segmentPoints(s, sag) {
   if (s.type === 'line') return [[s.x0, s.y0], [s.x1, s.y1]];
-  const step = Math.max(2 * Math.acos(Math.max(0, 1 - sag / s.r)), 1e-3);
+  if (!(sag > 0) || !Number.isFinite(sag) || !(s.r > 0) || !Number.isFinite(s.r)) {
+    throw new Error('Cannot discretise arc: a positive finite deviation budget and radius are required.');
+  }
+  const step = 4 * Math.asin(Math.sqrt(Math.min(1, sag / s.r / 2)));
   const n = Math.max(2, Math.ceil(Math.abs(s.sweep) / step) + 1), out = [];
+  if (!Number.isFinite(n) || n > 1000000) {
+    throw new Error('Cannot discretise arc within the remaining deviation budget: too many points would be required.');
+  }
   for (let k = 0; k < n; k++) {
     const a = s.a0 + (s.sweep * k) / (n - 1);
     out.push([s.cx + s.r * Math.cos(a), s.cy + s.r * Math.sin(a)]);
