@@ -8,7 +8,7 @@ import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, segmen
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
-let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, unit = 1, prj = null;
+let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, paramsByObject = new Map(), parameterObjectIndex = null, unit = 1, prj = null;
 let sourceShape = null, sourceDbf = null, sourceCompanions = [], source3dm = null, sourceWarnings = [];
 let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
 let viewport = null, baseScale = 1, selected = null, drag = null;
@@ -56,12 +56,42 @@ function setupSynthetic() {
   ]) control(el, label, synth[key], min, max, step, (v) => { synth[key] = v; });
 }
 
+function objectParams(index, key) {
+  let perAlgorithm = paramsByObject.get(index);
+  if (!perAlgorithm) { perAlgorithm = {}; paramsByObject.set(index, perAlgorithm); }
+  if (!perAlgorithm[key]) perAlgorithm[key] = { ...paramsByAlgo[key] };
+  return perAlgorithm[key];
+}
+
+function paramsForScope() {
+  return parameterObjectIndex === null
+    ? paramsByAlgo[algorithm]
+    : paramsByObject.get(parameterObjectIndex)?.[algorithm] || paramsByAlgo[algorithm];
+}
+
+function renderParameterScopes() {
+  const select = $('paramScope'); select.replaceChildren();
+  const global = document.createElement('option'); global.value = ''; global.textContent = 'All objects (global defaults)'; select.append(global);
+  data.forEach((polyline, index) => {
+    const option = document.createElement('option');
+    option.value = String(index);
+    const customized = paramsByObject.has(index) ? ' — custom settings' : '';
+    option.textContent = `${polyline.name || `Polyline ${index + 1}`} (${index + 1})${customized}`;
+    select.append(option);
+  });
+  select.value = parameterObjectIndex === null ? '' : String(parameterObjectIndex);
+}
+
 function setupParameters() {
+  params = paramsForScope();
+  $('paramScope').value = parameterObjectIndex === null ? '' : String(parameterObjectIndex);
+  $('tuneObject').disabled = parameterObjectIndex === null || tuning;
+  $('resetObject').disabled = parameterObjectIndex === null || !paramsByObject.has(parameterObjectIndex) || tuning;
   $('algoTabs').replaceChildren();
   for (const [key, info] of Object.entries(ALGORITHMS)) {
     const b = document.createElement('button'); b.textContent = info.name;
     b.classList.toggle('on', key === algorithm);
-    b.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); updateMessage(); draw(); table(); });
+    b.addEventListener('click', () => { algorithm = key; params = paramsForScope(); clearAnimation(); setupParameters(); updateMessage(); draw(); table(); });
     $('algoTabs').append(b);
   }
   $('algoBlurb').textContent = ALGORITHMS[algorithm].blurb;
@@ -70,14 +100,35 @@ function setupParameters() {
     if (def.type === 'bool') {
       const label = document.createElement('label'), input = document.createElement('input');
       label.className = 'row'; input.type = 'checkbox'; input.checked = params[def.key];
-      input.addEventListener('change', () => { params[def.key] = input.checked; recompute(); });
+      input.addEventListener('change', () => {
+        const hadObjectSettings = parameterObjectIndex !== null && paramsByObject.has(parameterObjectIndex);
+        const target = parameterObjectIndex === null ? paramsByAlgo[algorithm] : objectParams(parameterObjectIndex, algorithm);
+        target[def.key] = input.checked; params = target;
+        if (parameterObjectIndex !== null && !hadObjectSettings) {
+          renderParameterScopes();
+          $('resetObject').disabled = false;
+        }
+        recompute();
+      });
       label.append(input, document.createTextNode(def.label)); $('sliders').append(label);
     } else {
       const min = def.min * (def.scale ? unit : 1), max = def.max * (def.scale ? unit : 1);
       const step = def.step || (max - min) / 200;
       control($('sliders'), def.label, params[def.key], min, max, step, (v) => {
-        params[def.key] = v;
-        if (def.global) for (const p of Object.values(paramsByAlgo)) p[def.key] = v;
+        const hadObjectSettings = parameterObjectIndex !== null && paramsByObject.has(parameterObjectIndex);
+        const target = parameterObjectIndex === null ? paramsByAlgo[algorithm] : objectParams(parameterObjectIndex, algorithm);
+        target[def.key] = v;
+        params = target;
+        if (def.global) {
+          const targets = parameterObjectIndex === null
+            ? Object.values(paramsByAlgo)
+            : Object.keys(ALGORITHMS).map((key) => objectParams(parameterObjectIndex, key));
+          for (const target of targets) target[def.key] = v;
+        }
+        if (parameterObjectIndex !== null && !hadObjectSettings) {
+          renderParameterScopes();
+          $('resetObject').disabled = false;
+        }
         recompute();
       }, def.key === 'tol');
     }
@@ -88,6 +139,7 @@ function setData(next, name, projection = null, originalShape = null, originalDb
   data = next; prj = projection;
   sourceShape = originalShape; sourceDbf = originalDbf; sourceCompanions = companions;
   source3dm = original3dm; sourceWarnings = original3dm?.warnings || [];
+  paramsByObject = new Map(); parameterObjectIndex = null;
   viewport = null; selected = null;
   included = new Set(data.map((_, i) => i));
   const points = data.flatMap((p) => p.pts);
@@ -96,6 +148,7 @@ function setData(next, name, projection = null, originalShape = null, originalDb
   unit = Math.max(maxX - minX, maxY - minY) / 30 || 1;
   paramsByAlgo = Object.fromEntries(Object.keys(ALGORITHMS).map((key) => [key, defaultParams(unit)]));
   params = paramsByAlgo[algorithm];
+  renderParameterScopes();
   $('dataInfo').textContent = original3dm
     ? `${name}: ${data.length} supported objects, ${points.length} points, ${original3dm.unitName}`
     : `${name}: ${data.length} polylines, ${points.length} points`;
@@ -145,7 +198,7 @@ async function recompute() {
     const next = {};
     for (const key of Object.keys(ALGORITHMS)) {
       if (current !== revision) return;
-      next[key] = fitDataset(key, fittingData, paramsByAlgo[key]);
+      next[key] = fitDataset(key, fittingData, (_, index) => paramsByObject.get(fitIndices[index])?.[key] || paramsByAlgo[key]);
       await frame();
     }
     if (current !== revision) return;
@@ -180,7 +233,7 @@ function table() {
     for (const value of [info.name, s.segs, s.lines, s.arcs, s.rms.toPrecision(3), s.maxErr.toPrecision(3), s.ms.toFixed(1)]) {
       const td = document.createElement('td'); td.textContent = value; row.append(td);
     }
-    row.addEventListener('click', () => { algorithm = key; params = paramsByAlgo[key]; clearAnimation(); setupParameters(); updateMessage(); table(); draw(); });
+    row.addEventListener('click', () => { algorithm = key; params = paramsForScope(); clearAnimation(); setupParameters(); updateMessage(); table(); draw(); });
     body.append(row);
   }
   el.append(body);
@@ -214,7 +267,7 @@ function draw() {
   const segments = visibleSegments();
   if (selected && !segments.includes(selected)) selected = null;
   for (const s of segments) {
-    const pts = segmentPoints(s, Math.max(Math.min(params.tol / 4, 0.5 / viewport.scale), 1e-12));
+    const pts = segmentPoints(s, Math.max(Math.min((s.tol ?? params.tol) / 4, 0.5 / viewport.scale), 1e-12));
     ctx.strokeStyle = s === selected ? '#ffffff' : s.connector ? '#e27070' : s.type === 'arc' ? '#f5ae50' : '#4c9aff';
     ctx.lineWidth = s === selected ? 4 : 2;
     ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1]))); ctx.stroke();
@@ -255,7 +308,7 @@ function largestDeviation() {
       if (s.connector) continue;
       for (let k = s.i; k <= s.j; k++) {
         const p = points[k], q = segmentClosestPoint(s, p), distance = Math.hypot(p[0] - q[0], p[1] - q[1]);
-        if (distance <= params.tol && (!best || distance > best.distance)) best = { input: p, fit: q, distance };
+        if (distance <= (s.tol ?? params.tol) && (!best || distance > best.distance)) best = { input: p, fit: q, distance };
       }
     }
   }
@@ -333,7 +386,7 @@ function startAnimation() {
       return;
     }
     const polyline = data[index];
-    const result = fitPolyline(algorithm, polyline.pts, params, true, polyline.closed);
+    const result = fitPolyline(algorithm, polyline.pts, paramsByObject.get(index)?.[algorithm] || paramsByAlgo[algorithm], true, polyline.closed);
     if (!result.steps.length) return;
     animation = { steps: result.steps, truncated: result.truncated, index: 0 };
     $('aSlider').max = result.steps.length - 1; showStep(0);
@@ -386,7 +439,7 @@ $('dlFit').onclick = () => exportAction(() => {
   const records = results[algorithm].per.flatMap((r, i) => {
     const source = data[fitIndices[i]];
     return r.segs.map((s) => ({
-      parts: [segmentPoints(s, params.tol / 4)], sourceRecordIndex: source.sourceRecordIndex,
+      parts: [segmentPoints(s, (s.tol ?? params.tol) / 4)], sourceRecordIndex: source.sourceRecordIndex,
       attrs: { PLINE: (source.sourceRecordIndex ?? fitIndices[i]) + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.connector ? null : s.err },
     }));
   });
@@ -436,33 +489,74 @@ $('file').addEventListener('change', async (event) => {
   finally { event.target.value = ''; }
 });
 
-async function tune(keys) {
+async function tune(keys, objectIndex = null) {
   if (tuning) return;
-  if (!fitIndices.length) { $('tuneMsg').textContent = 'Select at least one input element to tune.'; return; }
+  if (objectIndex === null && !fitIndices.length) { $('tuneMsg').textContent = 'Select at least one input element to tune.'; return; }
   tuning = true; stopTune = false; $('tuneStop').disabled = false; $('tuneSel').disabled = $('tuneAll').disabled = true;
+  $('tuneObject').disabled = $('resetObject').disabled = true;
   const startRevision = revision;
+  const targets = objectIndex === null ? selectedPolylines() : [data[objectIndex]];
+  let finalStats = null;
   try {
     for (const key of keys) {
-      $('tuneMsg').textContent = `Tuning ${ALGORITHMS[key].name}…`;
+      const objectName = objectIndex === null ? '' : `${data[objectIndex].name || `Polyline ${objectIndex + 1}`} · `;
+      $('tuneMsg').textContent = `Tuning ${objectName}${ALGORITHMS[key].name}…`;
       await frame();
-      const result = await autotune(key, selectedPolylines(), paramsByAlgo[key], { unit, iterations: 40,
+      const base = objectIndex === null ? paramsByAlgo[key] : objectParams(objectIndex, key);
+      const result = await autotune(key, targets, base, { unit, iterations: 40,
         shouldStop: () => stopTune || revision !== startRevision,
         onProgress: (progress) => { $('tuneProg').value = progress; } });
       if (stopTune || revision !== startRevision) break;
-      paramsByAlgo[key] = result.params;
-      if (key === algorithm) params = result.params;
+      if (objectIndex === null) paramsByAlgo[key] = result.params;
+      else paramsByObject.get(objectIndex)[key] = result.params;
+      if (key === algorithm && (objectIndex === null ? parameterObjectIndex === null : parameterObjectIndex === objectIndex)) {
+        params = result.params;
+      }
+      finalStats = result.stats;
     }
-    $('tuneMsg').textContent = stopTune || revision !== startRevision ? 'Tuning stopped.' : 'Tuning complete.';
-    setupParameters(); recompute();
+    if (stopTune || revision !== startRevision) $('tuneMsg').textContent = 'Tuning stopped.';
+    else if (objectIndex === null) $('tuneMsg').textContent = 'Tuning complete for selected-object defaults.';
+    else $('tuneMsg').textContent = `${data[objectIndex].name || `Polyline ${objectIndex + 1}`} tuned (${finalStats?.segs ?? 0} segments); other objects are unchanged.`;
+    renderParameterScopes(); setupParameters(); recompute();
   } catch (e) { $('tuneMsg').textContent = `Tuning failed: ${e.message}`; }
-  finally { tuning = false; $('tuneStop').disabled = true; $('tuneSel').disabled = $('tuneAll').disabled = false; }
+  finally {
+    tuning = false; $('tuneStop').disabled = true; $('tuneSel').disabled = $('tuneAll').disabled = false;
+    $('tuneObject').disabled = parameterObjectIndex === null;
+    $('resetObject').disabled = parameterObjectIndex === null || !paramsByObject.has(parameterObjectIndex);
+  }
 }
 $('btnSynth').onclick = () => setData(generateSynthetic(synth), 'Synthetic');
 $('selectAll').onclick = () => setIncluded(new Set(data.map((_, i) => i)));
 $('selectNone').onclick = () => setIncluded(new Set());
-$('btnReset').onclick = () => { params = defaultParams(unit); paramsByAlgo[algorithm] = params; setupParameters(); recompute(); };
+$('paramScope').onchange = () => {
+  parameterObjectIndex = $('paramScope').value === '' ? null : Number($('paramScope').value);
+  params = paramsForScope(); clearAnimation(); setupParameters(); recompute();
+};
+$('btnReset').onclick = () => {
+  if (parameterObjectIndex === null) {
+    params = defaultParams(unit); paramsByAlgo[algorithm] = params;
+  } else {
+    const overrides = paramsByObject.get(parameterObjectIndex);
+    if (overrides) {
+      delete overrides[algorithm];
+      if (!Object.keys(overrides).length) paramsByObject.delete(parameterObjectIndex);
+    }
+    params = paramsForScope();
+  }
+  renderParameterScopes(); setupParameters(); recompute();
+};
 $('tuneSel').onclick = () => tune([algorithm]);
 $('tuneAll').onclick = () => tune(Object.keys(ALGORITHMS));
+$('tuneObject').onclick = () => {
+  if (parameterObjectIndex === null) { $('tuneMsg').textContent = 'Choose an object in “Fit settings for” before tuning one object.'; return; }
+  tune([algorithm], parameterObjectIndex);
+};
+$('resetObject').onclick = () => {
+  if (parameterObjectIndex === null) return;
+  paramsByObject.delete(parameterObjectIndex); params = paramsForScope();
+  $('tuneMsg').textContent = 'Object-specific settings cleared; global defaults are restored for this object.';
+  renderParameterScopes(); setupParameters(); recompute();
+};
 $('tuneStop').onclick = () => { stopTune = true; };
 $('aToggle').onclick = startAnimation;
 $('aBack').onclick = () => showStep((animation?.index || 0) - 1);

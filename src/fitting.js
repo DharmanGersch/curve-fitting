@@ -324,13 +324,18 @@ export function fitPolyline(algo, pts, params, record = false, closed = false) {
   const f = new Fitter(pts, params, closed);
   const fitted = RUNNERS[algo](f, pts.length, params, rec);
   const segs = connectSegments(fitted, f, closed);
+  for (const segment of segs) segment.tol = params.tol;
+  for (const step of rec.steps) for (const segment of step.segs) segment.tol = params.tol;
   rec.add('accept', 0, pts.length - 1, null, segs, 'join fitted segments');
   return { segs, steps: rec.steps, truncated: rec.truncated, ms: performance.now() - t0 };
 }
 
 // Fit every polyline in a dataset and summarise.
-export function fitDataset(algo, polylines, params) {
-  const per = polylines.map((pl) => fitPolyline(algo, pl.pts, params, false, pl.closed));
+export function fitDataset(algo, polylines, paramsForPolyline) {
+  const per = polylines.map((pl, index) => {
+    const params = typeof paramsForPolyline === 'function' ? paramsForPolyline(pl, index) : paramsForPolyline;
+    return fitPolyline(algo, pl.pts, params, false, pl.closed);
+  });
   return { per, stats: summarize(per, polylines) };
 }
 
