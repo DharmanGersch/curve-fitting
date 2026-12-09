@@ -1,3 +1,5 @@
+import { segmentClosestPoint } from './view.js';
+
 const TAU = 2 * Math.PI;
 const point = (s, end) => end ? [s.x1, s.y1] : [s.x0, s.y0];
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -35,20 +37,10 @@ function withEndpoint(s, q, end, params) {
   return next;
 }
 
-function reassess(s, f) {
+export function reassessSegment(s, f) {
   const start = f.pts[s.i], end = f.pts[s.j];
   if (distance([s.x0, s.y0], start) > f.p.tol || distance([s.x1, s.y1], end) > f.p.tol) return null;
-  let dist;
-  if (s.type === 'line') {
-    const dx = s.x1 - s.x0, dy = s.y1 - s.y0, length2 = dx * dx + dy * dy;
-    if (!length2) return null;
-    dist = (k) => {
-      const x = f.X[k] + f.ox, y = f.Y[k] + f.oy;
-      const t = Math.max(0, Math.min(1, ((x - s.x0) * dx + (y - s.y0) * dy) / length2));
-      return Math.hypot(x - s.x0 - t * dx, y - s.y0 - t * dy);
-    };
-  }
-  const assessment = s.type === 'arc' ? f.assessArc(s) : f.assess(s.i, s.j, dist);
+  const assessment = s.type === 'arc' ? f.assessArc(s) : f.assessLine(s);
   return assessment.ok ? { ...s, ...assessment } : null;
 }
 
@@ -101,8 +93,8 @@ function tangentJoin(a, b, f, limit) {
   ];
   if (!ta || !tb || ta[0] * tb[0] + ta[1] * tb[1] < 0.999999) return null;
   if (distance(q, point(a, true)) > limit || distance(q, point(b, false)) > limit) return null;
-  const first = withEndpoint(a, q, true, f.p), second = reassess(candidate, f);
-  const checked = first && reassess(first, f);
+  const first = withEndpoint(a, q, true, f.p), second = reassessSegment(candidate, f);
+  const checked = first && reassessSegment(first, f);
   return checked && second ? [checked, second] : null;
 }
 
@@ -138,15 +130,15 @@ function intersections(a, b) {
 
 function join(a, b, f, allowTangent = true) {
   const limit = Math.max(3 * f.p.tol, Number.EPSILON * 32 * Math.max(1, Math.abs(a.x1), Math.abs(a.y1)));
-  const tangent = allowTangent && tangentJoin(a, b, f, limit);
-  if (tangent) return tangent;
   if (a.x1 === b.x0 && a.y1 === b.y0) return [a, b];
+  const tangent = allowTangent && !f.corners.includes(a.j) && tangentJoin(a, b, f, limit);
+  if (tangent) return tangent;
   if (a.type === 'arc' || b.type === 'arc') {
     const endA = point(a, true), startB = point(b, false);
     if (distance(endA, startB) <= 2 * f.p.tol) {
       const q = [(endA[0] + startB[0]) / 2, (endA[1] + startB[1]) / 2];
       const first = withEndpoint(a, q, true, f.p), second = withEndpoint(b, q, false, f.p);
-      const checkedA = first && reassess(first, f), checkedB = second && reassess(second, f);
+      const checkedA = first && reassessSegment(first, f), checkedB = second && reassessSegment(second, f);
       if (checkedA && checkedB) return [checkedA, checkedB];
     }
   }
@@ -155,17 +147,28 @@ function join(a, b, f, allowTangent = true) {
     .sort((q, r) => distance(q, point(a, true)) + distance(q, point(b, false)) - distance(r, point(a, true)) - distance(r, point(b, false)));
   for (const q of candidates) {
     const first = withEndpoint(a, q, true, f.p), second = withEndpoint(b, q, false, f.p);
-    const checkedA = first && reassess(first, f), checkedB = second && reassess(second, f);
+    const checkedA = first && reassessSegment(first, f), checkedB = second && reassessSegment(second, f);
     if (checkedA && checkedB) return [checkedA, checkedB];
   }
   return null;
 }
 
-function connector(a, b) {
-  return {
+function connector(a, b, f) {
+  const start = f.pts[a.j], end = f.pts[b.i];
+  const source = { type: 'line', x0: start[0], y0: start[1], x1: end[0], y1: end[1] };
+  const result = {
     type: 'line', connector: true, i: a.j, j: b.i, cnt: 0,
-    x0: a.x1, y0: a.y1, x1: b.x0, y1: b.y0, ok: true, err: 0, rms: 0, ss: 0,
+    x0: a.x1, y0: a.y1, x1: b.x0, y1: b.y0,
   };
+  const pairs = [
+    [start, segmentClosestPoint(result, start)], [end, segmentClosestPoint(result, end)],
+    [segmentClosestPoint(source, point(a, true)), point(a, true)],
+    [segmentClosestPoint(source, point(b, false)), point(b, false)],
+  ];
+  const [input, fit] = pairs.sort((u, v) => distance(v[0], v[1]) - distance(u[0], u[1]))[0];
+  const err = distance(input, fit);
+  return { ...result, ok: err <= f.p.tol, err, rms: 0, ss: 0,
+    deviation: { input, fit, distance: err } };
 }
 
 export function connectSegments(segments, fitter, closed = false) {
@@ -173,7 +176,7 @@ export function connectSegments(segments, fitter, closed = false) {
   for (let i = 0; i + 1 < out.length;) {
     const pair = join(out[i], out[i + 1], fitter);
     if (pair) { [out[i], out[i + 1]] = pair; i++; continue; }
-    out.splice(i + 1, 0, connector(out[i], out[i + 1]));
+    out.splice(i + 1, 0, connector(out[i], out[i + 1], fitter));
     i += 2;
   }
   if (closed && out.length) {
@@ -181,7 +184,7 @@ export function connectSegments(segments, fitter, closed = false) {
     if (last.x1 !== first.x0 || last.y1 !== first.y0) {
       const pair = out.length > 1 && join(last, first, fitter, false);
       if (pair) { out[out.length - 1] = pair[0]; out[0] = pair[1]; }
-      else out.push(connector(last, first));
+      else out.push(connector(last, first, fitter));
     }
   }
   return out;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateSynthetic } from '../src/synthetic.js';
-import { defaultParams, fitDataset, fitPolyline, Fitter, segmentPoints } from '../src/fitting.js';
+import { defaultParams, fitDataset, fitPolyline, Fitter, finalizeSegments, segmentPoints } from '../src/fitting.js';
 import { connectSegments } from '../src/continuity.js';
 import { arcPolylineDeviation } from '../src/arc-deviation.js';
 import { segmentDistance } from '../src/view.js';
@@ -334,7 +334,7 @@ test('all fitted segments and closed seams join without changing the tolerance r
         const rendered = segmentPoints(s, params.tol / 4);
         assert.deepEqual(rendered[0], [s.x0, s.y0]);
         assert.deepEqual(rendered.at(-1), [s.x1, s.y1]);
-        if (s.connector) { assert.equal(s.cnt, 0); continue; }
+        if (s.connector) { assert.equal(s.cnt, 0); assert.ok(s.err <= params.tol); continue; }
         let outside = 0, max = 0;
         const dx = s.x1 - s.x0, dy = s.y1 - s.y0, length = Math.hypot(dx, dy);
         for (let k = s.i; k <= s.j; k++) {
@@ -351,11 +351,11 @@ test('all fitted segments and closed seams join without changing the tolerance r
           if (d > params.tol + 1e-10) outside++;
           else max = Math.max(max, d);
         }
-        assert.ok(outside <= Math.ceil(params.outliers * Math.max(s.cnt - 2, 0)));
+        assert.equal(outside, 0);
         if (s.type === 'arc') {
           assert.ok(s.err + 1e-9 >= max);
           assert.ok(Math.abs(s.err - s.deviation.distance) < 1e-9);
-        } else assert.ok(Math.abs(max - s.err) < 1e-9);
+        } else assert.ok(s.err + 1e-9 >= max);
       }
       if (data[index].closed) assert.deepEqual([segs.at(-1).x1, segs.at(-1).y1], [segs[0].x0, segs[0].y0]);
     });
@@ -415,6 +415,8 @@ test('parallel disjoint fits use an explicit connector without changing the fits
   assert.equal(joined[1].connector, true);
   assert.deepEqual([joined[1].x0, joined[1].y0], [a.x1, a.y1]);
   assert.deepEqual([joined[1].x1, joined[1].y1], [b.x0, b.y0]);
+  assert.equal(joined[1].err, 0.1);
+  assert.equal(joined[1].deviation.distance, 0.1);
 });
 
 test('architectural right-angle walls retain their corners instead of becoming arcs', () => {
@@ -450,4 +452,53 @@ test('line fitting preserves source endpoints and simplifies only within deviati
   assert.deepEqual([result.segs[0].x1, result.segs[0].y1], pts.at(-1));
   assert.ok(result.segs[0].err <= p.tol);
   assert.equal(p.tol, 0.001);
+});
+
+test('sharp sparse corners are retained even if an old outlier parameter is supplied', () => {
+  const pts = [[0, 0], [10, 0], [10, 10], [20, 10]];
+  const p = { ...params, tol: 0.2, outliers: 1, allowArcs: false };
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    const segs = fitPolyline(algo, pts, p).segs;
+    assert.ok(segs.some((s) => s.j === 1), `${algo} must preserve the first corner`);
+    assert.ok(segs.some((s) => s.j === 2), `${algo} must preserve the second corner`);
+    assert.ok(segs.every((s) => s.err <= p.tol));
+  }
+});
+
+test('final validation refits a noncompliant primitive as source edges', () => {
+  const pts = [[0, 0], [1, 1], [2, 0]];
+  const f = new Fitter(pts, { ...params, tol: 0.1 });
+  const invalid = { type: 'line', i: 0, j: 2, cnt: 3, x0: 0, y0: 0, x1: 2, y1: 0,
+    ok: true, err: 0, rms: 0, ss: 0 };
+  const repaired = finalizeSegments(f, [invalid]);
+  assert.equal(repaired.length, 2);
+  assert.deepEqual(repaired.map((s) => [s.i, s.j]), [[0, 1], [1, 2]]);
+  assert.ok(repaired.every((s) => s.ok && s.err <= f.p.tol));
+});
+
+test('duplicate vertices and large coordinates preserve strict closed joins', () => {
+  const base = 1e9;
+  const pts = [[base, base], [base + 2, base], [base + 2, base],
+    [base + 2, base + 2], [base, base + 2], [base, base]];
+  const p = { ...params, tol: 0.02 };
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    const segments = fitPolyline(algo, pts, p, false, true).segs;
+    assert.ok(segments.every((s) => s.ok && s.err <= p.tol));
+    for (let i = 0; i < segments.length; i++) {
+      const current = segments[i], next = segments[(i + 1) % segments.length];
+      assert.deepEqual([current.x1, current.y1], [next.x0, next.y0]);
+    }
+  }
+});
+
+test('arc discretisation respects small sagittas and rejects impractical budgets', () => {
+  const radius = 1e6, sweep = 0.1;
+  const arc = { type: 'arc', cx: 0, cy: 0, r: radius, a0: 0, sweep,
+    x0: radius, y0: 0, x1: radius * Math.cos(sweep), y1: radius * Math.sin(sweep) };
+  const sag = 0.001;
+  const points = segmentPoints(arc, sag);
+  const step = sweep / (points.length - 1);
+  assert.ok(2 * radius * Math.sin(step / 4) ** 2 <= sag);
+  assert.throws(() => segmentPoints(arc, 0), /deviation budget/);
+  assert.throws(() => segmentPoints(arc, 1e-16), /too many points/);
 });

@@ -137,10 +137,28 @@ test('fitted full circles export as native Rhino circles', () => {
   const fitted = exportFitted3dm(rhino, { bytes, unsupportedCount: 0 }, parsed.polylines, [0], {
     per: [{ segs: [{ type: 'arc', cx: base + 50, cy: base + 50, r: 3, a0: 0, sweep: 2 * Math.PI, err: 0 }]}],
   });
+
   const output = decode(fitted.bytes);
   try {
     assert.equal(output.objects().count, 1);
     assert.equal(output.objects().get(0).geometry().isCircle(), true);
+  } finally {
+    output.destroy();
+  }
+});
+
+test('fitted connectors retain their maximum deviation metadata', () => {
+  const { model, base } = createSourceModel();
+  const bytes = model.toByteArray().slice();
+  model.destroy();
+  const parsed = read3dm(rhino, bytes);
+  const fitted = exportFitted3dm(rhino, { bytes, unsupportedCount: 0 }, parsed.polylines, [0], {
+    per: [{ segs: [{ type: 'line', connector: true, x0: base, y0: base,
+      x1: base + 1, y1: base, err: 0.015 }] }],
+  });
+  const output = decode(fitted.bytes);
+  try {
+    assert.equal(output.objects().get(0).attributes().getUserString('CopilotFit.MaxDeviation'), '0.015');
   } finally {
     output.destroy();
   }

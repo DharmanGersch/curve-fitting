@@ -152,7 +152,7 @@ function addFittedPrimitive(rhino, model, sourceObject, source, segment) {
     setFitUserString(attributes, 'CopilotFit.Radius', segment.r);
     setFitUserString(attributes, 'CopilotFit.SweepDegrees', segment.sweep * 180 / Math.PI);
   }
-  if (!segment.connector) setFitUserString(attributes, 'CopilotFit.MaxDeviation', segment.err);
+  setFitUserString(attributes, 'CopilotFit.MaxDeviation', segment.err);
 
   const z = source.sourceZ;
   let id;

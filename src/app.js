@@ -4,7 +4,7 @@ import { autotune } from './tune.js';
 import { FIT_FIELDS, parseDbf, parseShp, zipInputSubset, zipShapefile } from './shapefile.js';
 import { readZip } from './zip.js';
 import { exportFitted3dm, exportInput3dm, loadRhino3dm, read3dm } from './rhino3dm.js';
-import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, segmentClosestPoint } from './view.js';
+import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, objectsInWindow, pickPolyline } from './view.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
@@ -12,7 +12,7 @@ let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), par
 let sourceShape = null, sourceDbf = null, sourceCompanions = [], source3dm = null, sourceWarnings = [];
 let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
 let viewport = null, baseScale = 1, selected = null, drag = null;
-let included = new Set(), fitIndices = [];
+let included = new Set(), selectedObjects = new Set(), fitIndices = [], canvasMode = 'select';
 const synth = { seed: 7, sigma: 0.008, outlierRate: 0.003, spacing: 0.05 };
 const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 const message = (text) => { $('msg').textContent = text; };
@@ -142,6 +142,7 @@ function setData(next, name, projection = null, originalShape = null, originalDb
   paramsByObject = new Map(); parameterObjectIndex = null;
   viewport = null; selected = null;
   included = new Set(data.map((_, i) => i));
+  selectedObjects = new Set();
   const points = data.flatMap((p) => p.pts);
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of points) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
@@ -166,17 +167,28 @@ function selectedIndices() {
 function renderElements() {
   const list = $('elements'); list.replaceChildren();
   data.forEach((pl, i) => {
-    const label = document.createElement('label'); label.className = 'element';
-    const check = document.createElement('input'); check.type = 'checkbox'; check.checked = included.has(i);
-    check.addEventListener('change', () => {
-      const next = new Set(included);
-      if (check.checked) next.add(i); else next.delete(i);
-      setIncluded(next);
+    if (!included.has(i)) return;
+    const item = document.createElement('button'); item.type = 'button'; item.className = 'element';
+    item.setAttribute('aria-pressed', String(selectedObjects.has(i)));
+    item.addEventListener('click', (event) => {
+      selectObjects([i], event.shiftKey || event.ctrlKey || event.metaKey, event.altKey);
     });
     const name = document.createElement('span'); name.textContent = pl.name || `Polyline ${i + 1}`;
     const count = document.createElement('span'); count.className = 'element-count'; count.textContent = `${pl.pts.length} pts`;
-    label.append(check, name, count); list.append(label);
+    item.append(name, count); list.append(item);
   });
+  $('addSelected').disabled = ![...selectedObjects].some((i) => !included.has(i));
+  $('removeSelected').disabled = ![...selectedObjects].some((i) => included.has(i));
+}
+
+function selectObjects(indices, additive = false, subtract = false) {
+  const next = additive || subtract ? new Set(selectedObjects) : new Set();
+  for (const index of indices) {
+    if (subtract) next.delete(index);
+    else next.add(index);
+  }
+  selectedObjects = next;
+  renderElements(); draw();
 }
 
 function setIncluded(next) {
@@ -213,8 +225,6 @@ function updateMessage() {
     message(notices.join(' '));
     return;
   }
-  const count = results[algorithm]?.stats.connectors || 0;
-  if (count) notices.push(`${count} connector${count === 1 ? '' : 's'} bridge gaps; connector geometry is not covered by the deviation test.`);
   message(notices.join(' '));
 }
 
@@ -248,11 +258,11 @@ function draw() {
   const x = (v) => width / 2 + (v - viewport.cx) * viewport.scale;
   const y = (v) => height / 2 - (v - viewport.cy) * viewport.scale;
   data.forEach((pl, i) => {
-    ctx.globalAlpha = included.has(i) ? 0.22 : 0.045;
+    ctx.globalAlpha = selectedObjects.has(i) ? 0.7 : included.has(i) ? 0.22 : 0.1;
     ctx.beginPath();
     pl.pts.forEach(([px, py], k) => k ? ctx.lineTo(x(px), y(py)) : ctx.moveTo(x(px), y(py)));
     if (pl.closed) { ctx.closePath(); ctx.fillStyle = '#4c9aff'; ctx.fill(); }
-    ctx.strokeStyle = '#78b5ff'; ctx.lineWidth = 1;
+    ctx.strokeStyle = selectedObjects.has(i) ? '#54d4db' : '#78b5ff'; ctx.lineWidth = selectedObjects.has(i) ? 2 : 1;
     ctx.stroke();
   });
   ctx.globalAlpha = 1;
@@ -267,26 +277,39 @@ function draw() {
   const segments = visibleSegments();
   if (selected && !segments.includes(selected)) selected = null;
   for (const s of segments) {
-    const pts = segmentPoints(s, Math.max(Math.min((s.tol ?? params.tol) / 4, 0.5 / viewport.scale), 1e-12));
     ctx.strokeStyle = s === selected ? '#ffffff' : s.connector ? '#e27070' : s.type === 'arc' ? '#f5ae50' : '#4c9aff';
     ctx.lineWidth = s === selected ? 4 : 2;
-    ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(x(p[0]), y(p[1])) : ctx.moveTo(x(p[0]), y(p[1]))); ctx.stroke();
+    ctx.beginPath();
+    if (s.type === 'arc') ctx.arc(x(s.cx), y(s.cy), s.r * viewport.scale, -s.a0, -(s.a0 + s.sweep), s.sweep > 0);
+    else { ctx.moveTo(x(s.x0), y(s.y0)); ctx.lineTo(x(s.x1), y(s.y1)); }
+    ctx.stroke();
   }
-  const deviation = $('showDeviation').checked ? largestDeviation() : null;
-  $('deviationInfo').hidden = !deviation;
-  if (deviation) {
+  const deviations = $('showDeviation').checked ? objectDeviations() : [];
+  $('deviationInfo').hidden = !deviations.length;
+  for (const deviation of deviations) {
     ctx.strokeStyle = '#fff06a'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(x(deviation.input[0]), y(deviation.input[1]));
     ctx.lineTo(x(deviation.fit[0]), y(deviation.fit[1])); ctx.stroke();
     ctx.fillStyle = '#fff06a'; ctx.beginPath();
     ctx.arc(x(deviation.input[0]), y(deviation.input[1]), 4, 0, Math.PI * 2); ctx.fill();
-    $('deviationInfo').textContent = `Largest in-tolerance deviation: ${Number(deviation.distance.toPrecision(6)).toLocaleString(undefined, { maximumSignificantDigits: 6 })} input units`;
+    const label = Number(deviation.distance.toPrecision(4)).toLocaleString(undefined, { maximumSignificantDigits: 4 });
+    ctx.font = '12px system-ui'; ctx.lineWidth = 3; ctx.strokeStyle = '#0f1318';
+    ctx.strokeText(label, x(deviation.fit[0]) + 6, y(deviation.fit[1]) - 6);
+    ctx.fillText(label, x(deviation.fit[0]) + 6, y(deviation.fit[1]) - 6);
+  }
+  if (deviations.length) $('deviationInfo').textContent =
+    `Maximum deviation for ${deviations.length} object${deviations.length === 1 ? '' : 's'} (input units)`;
+  if (drag?.mode === 'select' && drag.moved) {
+    const [sx, sy] = drag.start, [ex, ey] = drag.current;
+    ctx.strokeStyle = ex < sx ? '#54d4db' : '#4c9aff'; ctx.fillStyle = ex < sx ? '#54d4db22' : '#4c9aff22';
+    ctx.lineWidth = 1; ctx.setLineDash(ex < sx ? [5, 3] : []);
+    ctx.fillRect(sx, sy, ex - sx, ey - sy); ctx.strokeRect(sx, sy, ex - sx, ey - sy); ctx.setLineDash([]);
   }
   $('legend').textContent = 'Points · blue: lines · orange: arcs · red: connectors';
   const measure = (v) => Number(v.toPrecision(6)).toLocaleString(undefined, { maximumSignificantDigits: 6 });
   $('selection').textContent = selected
-    ? `${selected.connector ? 'Connector' : selected.type === 'arc' ? 'Arc' : 'Line'} | Length: ${measure(segmentLength(selected))} input units${selected.type === 'arc' ? ` | Radius: ${measure(selected.r)} input units` : ''}${selected.connector ? ' | Not deviation-tested' : ''}`
-    : 'Click a fitted segment to inspect it. Drag to pan; scroll to zoom.';
+    ? `${selected.connector ? 'Connector' : selected.type === 'arc' ? 'Arc' : 'Line'} | Length: ${measure(segmentLength(selected))} input units${selected.type === 'arc' ? ` | Radius: ${measure(selected.r)} input units` : ''} | Max deviation: ${measure(selected.err)}`
+    : `${selectedObjects.size} object${selectedObjects.size === 1 ? '' : 's'} selected. Drag a window; Shift adds, Alt removes.`;
   $('selection').title = 'Planar measurements in the original coordinate units, not converted to metres or geodesic distances.';
 }
 
@@ -299,21 +322,18 @@ function visibleSegments() {
   });
 }
 
-function largestDeviation() {
-  let best = null;
+function objectDeviations() {
+  const deviations = [];
   for (let i = 0; i < fitIndices.length; i++) {
-    const points = data[fitIndices[i]].pts, fitted = results[algorithm]?.per[i];
+    const fitted = results[algorithm]?.per[i];
     if (!fitted) continue;
+    let best = null;
     for (const s of fitted.segs) {
-      if (s.connector) continue;
       if (s.deviation && (!best || s.deviation.distance > best.distance)) best = s.deviation;
-      for (let k = s.i; k <= s.j; k++) {
-        const p = points[k], q = segmentClosestPoint(s, p), distance = Math.hypot(p[0] - q[0], p[1] - q[1]);
-        if (distance <= (s.tol ?? params.tol) && (!best || distance > best.distance)) best = { input: p, fit: q, distance };
-      }
     }
+    if (best) deviations.push(best);
   }
-  return best;
+  return deviations;
 }
 
 function zoom(factor, anchor = [canvas.clientWidth / 2, canvas.clientHeight / 2]) {
@@ -333,35 +353,62 @@ canvas.addEventListener('wheel', (event) => {
   zoom(Math.exp(-Math.max(-500, Math.min(500, delta)) * 0.002), canvasPoint(event));
 }, { passive: false });
 canvas.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0 || drag || !viewport) return;
+  if ((event.button !== 0 && event.button !== 1) || drag || !viewport) return;
+  event.preventDefault();
   canvas.focus(); canvas.setPointerCapture(event.pointerId);
-  drag = { id: event.pointerId, start: canvasPoint(event), view: viewport, moved: false };
+  const start = canvasPoint(event);
+  drag = { id: event.pointerId, start, current: start, view: viewport, moved: false,
+    mode: event.button === 1 ? 'pan' : canvasMode,
+    additive: event.shiftKey || event.ctrlKey || event.metaKey, subtract: event.altKey };
 });
 canvas.addEventListener('pointermove', (event) => {
   if (!drag || drag.id !== event.pointerId) return;
   const p = canvasPoint(event), dx = p[0] - drag.start[0], dy = p[1] - drag.start[1];
+  drag.current = p;
   if (Math.hypot(dx, dy) > 4) drag.moved = true;
-  if (drag.moved) { viewport = panView(drag.view, dx, dy); canvas.classList.add('dragging'); draw(); }
+  if (drag.moved) {
+    if (drag.mode === 'pan') { viewport = panView(drag.view, dx, dy); canvas.classList.add('dragging'); }
+    draw();
+  }
 });
 canvas.addEventListener('pointerup', (event) => {
   if (!drag || drag.id !== event.pointerId) return;
-  if (!drag.moved) selected = pickSegment(visibleSegments(), toWorld(viewport, canvasPoint(event), canvas.clientWidth, canvas.clientHeight), 8 / viewport.scale);
-  drag = null; canvas.classList.remove('dragging'); canvas.releasePointerCapture(event.pointerId); draw();
+  const current = canvasPoint(event), finished = drag;
+  drag = null; canvas.classList.remove('dragging'); canvas.releasePointerCapture(event.pointerId);
+  if (finished.mode === 'select') {
+    const world = (p) => toWorld(viewport, p, canvas.clientWidth, canvas.clientHeight);
+    if (finished.moved) {
+      selectObjects(objectsInWindow(data, world(finished.start), world(current), current[0] < finished.start[0]),
+        finished.additive, finished.subtract);
+    } else {
+      const p = world(current), index = pickPolyline(data, p, 8 / viewport.scale);
+      selected = pickSegment(visibleSegments(), p, 8 / viewport.scale);
+      selectObjects(index < 0 ? [] : [index], finished.additive, finished.subtract);
+    }
+  } else draw();
 });
-const cancelDrag = () => { drag = null; canvas.classList.remove('dragging'); };
+const cancelDrag = () => { if (drag) { drag = null; canvas.classList.remove('dragging'); draw(); } };
 canvas.addEventListener('pointercancel', cancelDrag);
 canvas.addEventListener('lostpointercapture', cancelDrag);
 $('zoomIn').onclick = () => zoom(1.5);
 $('zoomOut').onclick = () => zoom(1 / 1.5);
 $('fitView').onclick = () => { viewport = null; draw(); };
 $('showDeviation').onchange = draw;
+$('selectMode').onclick = () => setCanvasMode('select');
+$('panMode').onclick = () => setCanvasMode('pan');
+function setCanvasMode(mode) {
+  canvasMode = mode;
+  canvas.classList.toggle('pan-mode', mode === 'pan');
+  $('selectMode').setAttribute('aria-pressed', String(mode === 'select'));
+  $('panMode').setAttribute('aria-pressed', String(mode === 'pan'));
+}
 canvas.addEventListener('keydown', (event) => {
   if (!viewport) return;
   const pans = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
   if (event.key === '+' || event.key === '=') zoom(1.5);
   else if (event.key === '-') zoom(1 / 1.5);
   else if (event.key.toLowerCase() === 'f') { viewport = null; draw(); }
-  else if (event.key === 'Escape') { selected = null; draw(); }
+  else if (event.key === 'Escape') { selected = null; selectObjects([]); }
   else if (pans[event.key]) { viewport = panView(viewport, ...pans[event.key]); draw(); }
   else return;
   event.preventDefault();
@@ -439,10 +486,15 @@ $('dlFit').onclick = () => exportAction(() => {
   }
   const records = results[algorithm].per.flatMap((r, i) => {
     const source = data[fitIndices[i]];
-    return r.segs.map((s) => ({
-      parts: [segmentPoints(s, (s.tol ?? params.tol) / 4)], sourceRecordIndex: source.sourceRecordIndex,
-      attrs: { PLINE: (source.sourceRecordIndex ?? fitIndices[i]) + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.connector ? null : s.err },
-    }));
+    return r.segs.map((s) => {
+      const tolerance = s.tol ?? params.tol;
+      const points = segmentPoints(s, s.type === 'arc' ? Math.min(tolerance / 4, tolerance - s.err) : tolerance / 4);
+      const approximation = s.type === 'arc' ? 2 * s.r * Math.sin(s.sweep / (4 * (points.length - 1))) ** 2 : 0;
+      return {
+        parts: [points], sourceRecordIndex: source.sourceRecordIndex,
+        attrs: { PLINE: (source.sourceRecordIndex ?? fitIndices[i]) + 1, TYPE: s.connector ? 'join' : s.type, RADIUS: s.r, SWEEP_DEG: s.sweep == null ? null : s.sweep * 180 / Math.PI, MAX_ERR: s.err + approximation },
+      };
+    });
   });
   const result = zipShapefile(records, FIT_FIELDS, prj, 'fit', {
     sourceDbf, companions: sourceCompanions, sourceShapeType: sourceShape?.shapeType, returnWarnings: true,
@@ -527,6 +579,8 @@ async function tune(keys, objectIndex = null) {
   }
 }
 $('btnSynth').onclick = () => setData(generateSynthetic(synth), 'Synthetic');
+$('addSelected').onclick = () => setIncluded(new Set([...included, ...selectedObjects]));
+$('removeSelected').onclick = () => setIncluded(new Set([...included].filter((i) => !selectedObjects.has(i))));
 $('selectAll').onclick = () => setIncluded(new Set(data.map((_, i) => i)));
 $('selectNone').onclick = () => setIncluded(new Set());
 $('paramScope').onchange = () => {

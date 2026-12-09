@@ -5,24 +5,24 @@ Fast, practical **minimal-segment arc and line fitting** for noisy polylines.
 The input polylines are 2D plan sections (horizontal slices) through 3D scans of large architectural
 spaces: long walls, rounded corners, columns and curved partitions, sampled with sensor noise and the
 occasional outlier. The goal is to replace thousands of scan points with the **fewest lines and circular
-arcs** that stay within a user-set deviation, subject to the selected outlier allowance.
+arcs** that stay within a user-set deviation.
 
 **Live demo:** https://dharmangersch.github.io/curve-fitting/
 
 ## Algorithms compared
 
 All three share a moment-based fitter (endpoint-preserving finite line segments, Kasa circle fits
-refined with Gauss–Newton). Lines use point-to-segment distance with the selected point-outlier
-allowance. Arcs are checked continuously in both directions against every corresponding input edge,
-including the gaps between vertices; the outlier allowance does not exempt arc edges. This per-edge
+refined with Gauss–Newton). Lines and arcs are checked continuously against the input polyline,
+including the gaps between vertices; no points are exempted as outliers. Arcs are checked in both
+directions against each corresponding input edge. This per-edge
 correspondence can reject an arc even when a different, non-adjacent input edge is nearby.
-The reported maximum is the largest inlier point error for lines or continuous edge deviation for arcs;
-RMS is calculated from inlier vertices.
+The reported maximum is a conservative deviation bound, including any connector; RMS is calculated
+from vertex residuals.
 Adjacent primitives are joined at nearby intersections, with tangent joins attempted when they remain
 within tolerance. Arc endpoints lie on the fitted circle and may differ from the input vertices.
-If no suitable join is found, a straight connector bridges the endpoints. Connectors
-are counted as segments but have no assigned input points and are **not** covered by the deviation test;
-they are shown in red, flagged in JSON, and exported with shapefile `TYPE` set to `join`.
+If no suitable join is found, a straight connector bridges the endpoints. Connectors are counted as
+segments, checked against the corresponding source vertex or seam edge, shown in red, flagged in JSON,
+and exported with shapefile `TYPE` set to `join`. Noncompliant segments are refitted as source edges.
 Closed input polylines are also joined at their seam. Animation shows the fitting steps followed by
 the final continuity pass.
 
@@ -43,8 +43,9 @@ A static site (no build step or server-side dependencies):
 - **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles, or `.3dm` Rhino models; **download** fitted results
   as zipped shapefiles (arcs discretised, with `TYPE`/`RADIUS`/`SWEEP_DEG`/`MAX_ERR` attributes), as
   native-curve 3DM files, or as JSON with true arc parameters. Selected input elements can also be exported
-  in the source format. Element checkboxes control
-  fitting and every export; excluded outlines and points are faded in the canvas. Input subsets retain the
+  in the source format. The fitting list controls fitting and every export; excluded outlines and points
+  are faded in the canvas. Arc discretisation uses the remaining deviation budget and reports an error
+  if too many points would be needed. Input subsets retain the
   original XY coordinates, DBF fields/values, and recognized companion metadata; fitted outputs copy the
   matching source DBF row to each generated segment and add fit fields only when their names do not collide.
   `.prj`, `.qpj`, `.cpg`, `.shp.xml`, `.dbt`, `.fpt`, `.qml`, and `.sld` companions are copied unchanged.
@@ -71,21 +72,24 @@ A static site (no build step or server-side dependencies):
   Object-specific settings (including **Allow arcs**, minimum arc sweep/points, and maximum arc radius)
   override only that object's defaults. **Tune object** stores a tuned result for that element and algorithm;
   **Reset object settings** restores the shared defaults without changing other elements.
-- Sharp turns of at least 35 degrees are preserved as breakpoints, so fitted arcs cannot span architectural
-  corners. Straight simplification keeps original endpoints and is accepted only when the finite fitted
-  segment stays within the maximum-deviation tolerance, apart from the configured outlier allowance.
+- Sharp turns are preserved as breakpoints, so fitted arcs cannot span detected architectural corners.
+  Straight simplification keeps original endpoints and is accepted only within the maximum deviation.
 - **Auto-tune**: random search plus local refinement finds parameters giving few segments within your
-  deviation budget, subject to the line outlier allowance and fidelity weighting. Tune an individual object to
+  deviation budget and fidelity weighting. Tune an individual object to
   avoid imposing its fit settings on other objects. Search is heuristic.
 - **Animation**: step through (or play) how each algorithm grows, tests, splits, merges and commits
   segments on a chosen polyline.
 - Live comparison table: segments, lines/arcs, RMS and max error, time.
-- **Navigation**: drag to pan, scroll to zoom at the cursor, or use the zoom buttons and **Fit view**.
+- **Selection and navigation**: drag a window in Select mode to select objects: left-to-right requires
+  full containment, while right-to-left selects crossing objects. Shift/Ctrl/Meta adds to the selection;
+  Alt removes from it. Use **+** and **−** to add selected objects to or remove them from the fitting list.
+  Click a list row to select its object. Drag in Pan mode or use the middle mouse button to pan; scroll to
+  zoom at the cursor, or use the zoom buttons and **Fit view**.
   With the canvas focused, use arrow keys to pan, `+`/`-` to zoom, and `F` to fit the data.
   Click a fitted line, arc, or connector to inspect its length and (for arcs) radius; `Escape` clears
   selection. Measurements use the original input coordinate units, with no assumed metres or feet.
   Geographic coordinates remain angular units and lengths are planar, not geodesic distances.
-- Toggle **Show max deviation** to draw the largest in-tolerance deviation for selected geometry,
+- Toggle **Show max deviation** to draw a maximum-deviation witness for each fitted object,
   including deviations between arc and input-edge interiors.
 
 ## Run locally
