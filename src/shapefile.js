@@ -1,4 +1,5 @@
 import { makeZip } from './zip.js';
+import { assertJoinedSegments, segmentPoints } from './fitting.js';
 
 export const FIT_FIELDS = [
   { name: 'PLINE', type: 'N', length: 10, decimals: 0 },
@@ -105,7 +106,9 @@ export function parseShp(buffer) {
           pts.push([x, y]);
         }
         if (pts.length < 2) throw new Error('Shapefile part has fewer than two points.');
-        polylines.push({ name: `Record ${records.length + 1} part ${i + 1}`, pts, closed: type === 5 || type === 15 || type === 25,
+        const first = pts[0], last = pts[pts.length - 1];
+        polylines.push({ name: `Record ${records.length + 1} part ${i + 1}`, pts,
+          closed: type === 5 || type === 15 || type === 25 || (first[0] === last[0] && first[1] === last[1]),
           sourceRecordIndex: records.length, sourcePartIndex: i });
       }
       records.push({ type, parts: polylines.slice(-parts).map((part) => part.pts),
@@ -264,6 +267,57 @@ export function zipShapefile(records, fields = FIT_FIELDS, prj = null, name = 'f
     files.push({ name: `${name}.prj`, data });
   }
   return options.returnWarnings ? { archive: makeZip(files), warnings } : makeZip(files);
+}
+
+export function fittedShapeRecords(data, fitIndices, fitResult, sourceShape = null) {
+  if (fitIndices.length !== fitResult.per.length) throw new Error('Fitted results do not match the selected objects.');
+  const grouped = new Map(), selected = new Set();
+  fitIndices.forEach((dataIndex, fitIndex) => {
+    if (selected.has(dataIndex)) throw new Error('An input object was selected more than once.');
+    selected.add(dataIndex);
+    const source = data[dataIndex], segments = fitResult.per[fitIndex].segs;
+    if (!source) throw new Error('A selected input object is missing.');
+    assertJoinedSegments(segments, source.closed);
+    const sourceIndex = sourceShape ? source.sourceRecordIndex : dataIndex;
+    const partIndex = sourceShape ? source.sourcePartIndex : 0;
+    if (!Number.isInteger(sourceIndex) || !Number.isInteger(partIndex) ||
+        (sourceShape && !sourceShape.records[sourceIndex]?.parts[partIndex])) {
+      throw new Error('Fitted output cannot be mapped to its source shapefile record.');
+    }
+    if (!grouped.has(sourceIndex)) grouped.set(sourceIndex, []);
+    const points = [];
+    let maxErr = 0;
+    for (const segment of segments) {
+      const tolerance = segment.tol;
+      if (!(tolerance > 0) || !Number.isFinite(tolerance)) throw new Error('A fitted segment has no valid deviation tolerance.');
+      const vertices = segmentPoints(segment, segment.type === 'arc'
+        ? Math.min(tolerance / 4, tolerance - segment.err) : tolerance / 4);
+      const approximation = segment.type === 'arc'
+        ? 2 * segment.r * Math.sin(segment.sweep / (4 * (vertices.length - 1))) ** 2 : 0;
+      maxErr = Math.max(maxErr, segment.err + approximation);
+      for (let k = points.length ? 1 : 0; k < vertices.length; k++) points.push(vertices[k]);
+    }
+    if (source.closed && (points.length < 4 ||
+        points[0][0] !== points[points.length - 1][0] || points[0][1] !== points[points.length - 1][1])) {
+      throw new Error('Cannot export a closed object as an invalid or open ring.');
+    }
+    grouped.get(sourceIndex).push({ partIndex, points, segments, maxErr });
+  });
+  return [...grouped].sort(([a], [b]) => a - b).map(([sourceIndex, parts]) => {
+    parts.sort((a, b) => a.partIndex - b.partIndex);
+    if (sourceShape && [5, 15, 25].includes(sourceShape.shapeType) &&
+        parts.length !== sourceShape.records[sourceIndex].parts.length) {
+      throw new Error('Select all parts of a polygon record to preserve its shell/hole topology.');
+    }
+    const single = parts.length === 1 && parts[0].segments.length === 1 ? parts[0].segments[0] : null;
+    return {
+      sourceRecordIndex: sourceIndex,
+      parts: parts.map((part) => part.points),
+      attrs: { PLINE: sourceIndex + 1, TYPE: single ? (single.connector ? 'join' : single.type) : 'mixed',
+        RADIUS: single?.r, SWEEP_DEG: single?.sweep == null ? null : single.sweep * 180 / Math.PI,
+        MAX_ERR: parts.reduce((max, part) => Math.max(max, part.maxErr), 0) },
+    };
+  });
 }
 
 export function zipInputSubset(sourceShape, sourceDbf, polylines, selectedIndices, companions = [], name = 'input') {

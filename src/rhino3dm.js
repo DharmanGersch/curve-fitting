@@ -1,3 +1,5 @@
+import { assertJoinedSegments, inputSegmentCount } from './fitting.js';
+
 let modulePromise;
 
 export function loadRhino3dm() {
@@ -26,6 +28,17 @@ function layerName(model, index) {
 }
 
 function curvePoints(rhino, geometry) {
+  if (geometry instanceof rhino.PolyCurve) {
+    if (geometry.hasGap) return null;
+    const points = [];
+    for (let i = 0; i < geometry.segmentCount; i++) {
+      const part = curvePoints(rhino, geometry.segmentCurve(i));
+      if (!part || part.length < 2) return null;
+      const shared = points.length && points[points.length - 1].every((value, k) => value === part[0][k]);
+      for (let k = shared ? 1 : 0; k < part.length; k++) points.push(part[k]);
+    }
+    return points;
+  }
   if (geometry instanceof rhino.LineCurve) {
     return [geometry.pointAtStart, geometry.pointAtEnd].map((p) => [...p]);
   }
@@ -49,6 +62,21 @@ function unitName(rhino, unitSystem) {
   return Object.entries(rhino.UnitSystem)
     .find(([key, value]) => Number.isNaN(Number(key)) && value === unitSystem)?.[0]
     || `unit code ${unitSystem}`;
+}
+
+function sourceSegmentCount(rhino, geometry, points) {
+  if (geometry instanceof rhino.PolyCurve) {
+    let total = 0;
+    for (let i = 0; i < geometry.segmentCount; i++) {
+      total += sourceSegmentCount(rhino, geometry.segmentCurve(i));
+    }
+    return total;
+  }
+  if (geometry instanceof rhino.LineCurve || geometry instanceof rhino.ArcCurve ||
+      (typeof geometry.isArc === 'function' && geometry.isArc())) return 1;
+  points ||= curvePoints(rhino, geometry);
+  if (!points) throw new Error('Cannot count unsupported segments in a 3DM polycurve.');
+  return inputSegmentCount({ pts: points, closed: Boolean(geometry.isClosed) });
 }
 
 export function read3dm(rhino, inputBytes) {
@@ -77,6 +105,7 @@ export function read3dm(rhino, inputBytes) {
         name: attributes.name || layerName(model, layerIndex) || `Object ${i + 1}`,
         pts: points.map(([x, y]) => [x, y]),
         closed: Boolean(geometry.isClosed),
+        sourceSegmentCount: sourceSegmentCount(rhino, geometry, points),
         sourceObjectId: attributes.id,
         sourceObjectIndex: i,
         sourceLayerIndex: layerIndex,
@@ -144,38 +173,60 @@ function setFitUserString(attributes, key, value) {
   }
 }
 
-function addFittedPrimitive(rhino, model, sourceObject, source, segment) {
+function addFittedObject(rhino, model, sourceObject, source, segments) {
+  assertJoinedSegments(segments, source.closed);
   const attributes = sourceObject.attributes();
-  const type = segment.connector ? 'join' : segment.type;
+  const type = segments.length === 1 ? (segments[0].connector ? 'join' : segments[0].type) : 'polycurve';
   setFitUserString(attributes, 'CopilotFit.Type', type);
-  if (segment.type === 'arc') {
+  setFitUserString(attributes, 'CopilotFit.SourceObjectId', source.sourceObjectId);
+  if (segments.length === 1 && segments[0].type === 'arc') {
+    const segment = segments[0];
     setFitUserString(attributes, 'CopilotFit.Radius', segment.r);
     setFitUserString(attributes, 'CopilotFit.SweepDegrees', segment.sweep * 180 / Math.PI);
   }
-  setFitUserString(attributes, 'CopilotFit.MaxDeviation', segment.err);
+  setFitUserString(attributes, 'CopilotFit.MaxDeviation', segments.reduce((max, segment) => Math.max(max, segment.err), 0));
 
   const z = source.sourceZ;
-  let id;
-  if (segment.type === 'line' || segment.connector) {
-    id = model.objects().addLine([segment.x0, segment.y0, z], [segment.x1, segment.y1, z], attributes);
-  } else if (Math.abs(Math.abs(segment.sweep) - Math.PI * 2) < 1e-6) {
-    id = model.objects().addCircle(new rhino.Circle([segment.cx, segment.cy, z], segment.r), attributes);
+  let curve;
+  if (segments.length === 1 && segments[0].type === 'arc' &&
+      Math.abs(Math.abs(segments[0].sweep) - Math.PI * 2) < 1e-6) {
+    const segment = segments[0];
+    curve = rhino.ArcCurve.createFromCircle(new rhino.Circle([segment.cx, segment.cy, z], segment.r));
+    if (segment.sweep < 0) curve.reverse();
   } else {
-    const circle = new rhino.Circle([segment.cx, segment.cy, z], segment.r);
-    const sweep = Math.abs(segment.sweep);
-    const start = segment.sweep < 0 ? segment.a0 + segment.sweep : segment.a0;
-    const arc = new rhino.Arc(circle, sweep);
-    arc.angleDomain = [start, start + sweep];
-    if (segment.sweep < 0) arc.reverse();
-    if (!arc?.isValid) throw new Error('Could not construct a valid native Rhino arc for a fitted segment.');
-    id = model.objects().addArc(arc, attributes);
+    curve = new rhino.PolyCurve();
+    for (const segment of segments) {
+      let added;
+      if (segment.type === 'line' || segment.connector) {
+        added = curve.appendLine(new rhino.Line([segment.x0, segment.y0, z], [segment.x1, segment.y1, z]));
+      } else {
+        const circle = new rhino.Circle([segment.cx, segment.cy, z], segment.r);
+        const sweep = Math.abs(segment.sweep);
+        const start = segment.sweep < 0 ? segment.a0 + segment.sweep : segment.a0;
+        const arc = new rhino.Arc(circle, sweep);
+        arc.angleDomain = [start, start + sweep];
+        if (segment.sweep < 0) arc.reverse();
+        if (!arc.isValid) throw new Error('Could not construct a valid native Rhino arc for a fitted segment.');
+        added = curve.appendArc(arc);
+      }
+      if (!added) throw new Error('Could not join a fitted segment into a Rhino curve.');
+    }
+    if (curve.hasGap) throw new Error('The fitted Rhino curve contains a gap.');
   }
+  if (Boolean(curve.isClosed) !== Boolean(source.closed)) {
+    throw new Error('The fitted Rhino curve does not preserve the source object closure.');
+  }
+  const id = model.objects().addCurve(curve, attributes);
   if (!id) throw new Error('rhino3dm could not add a fitted curve to the 3DM file.');
 }
 
 export function exportFitted3dm(rhino, source3dm, data, fitIndices, fitResult, tolerance) {
   if (!fitIndices.length) throw new Error('Select at least one supported 3DM object to export.');
   if (fitIndices.length !== fitResult.per.length) throw new Error('Fitted results do not match the selected 3DM objects.');
+  const selectedIds = fitIndices.map((index) => data[index]?.sourceObjectId);
+  if (selectedIds.some((id) => !id) || new Set(selectedIds).size !== selectedIds.length) {
+    throw new Error('Selected 3DM objects must map to distinct source objects.');
+  }
   const model = openModel(rhino, source3dm.bytes);
   try {
     const objects = model.objects(), sourceObjects = new Map();
@@ -186,9 +237,7 @@ export function exportFitted3dm(rhino, source3dm, data, fitIndices, fitResult, t
     fitIndices.forEach((dataIndex, fitIndex) => {
       const source = data[dataIndex], sourceObject = sourceObjects.get(source.sourceObjectId);
       if (!sourceObject) throw new Error(`Source 3DM object ${source.sourceObjectId} is missing.`);
-      for (const segment of fitResult.per[fitIndex].segs) {
-        addFittedPrimitive(rhino, model, sourceObject, source, segment);
-      }
+      addFittedObject(rhino, model, sourceObject, source, fitResult.per[fitIndex].segs);
     });
     for (const id of sourceObjects.keys()) objects.delete(id);
     const warnings = warningsFor(source3dm);

@@ -29,6 +29,10 @@
       <p class="note">Select objects on the canvas or in the list, then use + or - to add or remove them.</p>
       <div id="elements" aria-label="Objects in fitting list"></div>
       <div class="row">
+        <button id="fit" disabled>Fit selected objects</button>
+        <button id="fitStop" disabled>Stop fitting</button>
+      </div>
+      <div class="row">
         <button id="btnSynth">Regenerate synthetic</button>
         <label class="btn">Upload .shp / .3dm / .zip<input id="file" type="file" accept=".shp,.zip,.prj,.shx,.dbf,.3dm" multiple hidden></label>
       </div>
@@ -73,23 +77,16 @@
         <button id="selectMode" aria-pressed="true">Select</button>
         <button id="panMode" aria-pressed="false">Pan</button>
         <label><input id="showDeviation" type="checkbox" checked> Show object deviations</label>
+        <label><input id="showPoints" type="checkbox"> Show points</label>
       </div>
       <div id="selection" role="status">Drag to select objects; use + or - in the fitting list.</div>
       <div id="deviationInfo" role="status" hidden></div>
     </div>
-    <div id="anim">
-      <div class="row">
-        <button id="aToggle">▶ Animate</button>
-        <button id="aBack" title="Step back">⏮</button>
-        <button id="aFwd" title="Step forward">⏭</button>
-        <input id="aSlider" type="range" min="0" max="0" value="0">
-        <label>speed <input id="aSpeed" type="range" min="0" max="100" value="55"></label>
-        <label>polyline <select id="aPoly"></select></label>
-        <label><input id="aPts" type="checkbox" checked> points</label>
-      </div>
-      <div id="aMsg" class="note">Press Animate to watch the selected algorithm work through the selected polyline.</div>
-    </div>
-    <table id="cmp"></table>
+    <section id="comparison" aria-label="Input and fitted segment comparison">
+      <h2>Input vs fitted segments</h2>
+      <p id="cmpSummary" class="note">Add objects to the fitting list to compare them.</p>
+      <div class="comparison-scroll"><table id="cmp"></table></div>
+    </section>
   </main>
 </div>
 <script type="module" src="src/app.js"></script>

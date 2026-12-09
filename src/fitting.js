@@ -239,18 +239,7 @@ function solve3(M, b) {
   return [x, y, z];
 }
 
-class Recorder {
-  constructor(enabled, cap = 4000) { this.enabled = enabled; this.cap = cap; this.steps = []; this.truncated = false; }
-  add(k, i, j, m, segs, msg, extra) {
-    if (!this.enabled) return;
-    if (this.steps.length >= this.cap && k === 'try') { this.truncated = true; return; }
-    this.steps.push({ k, i, j, m, segs: segs.slice(), msg, ...extra });
-  }
-}
-
-const describe = (m) => (m.ok ? `${m.type} fits (max ${m.err.toPrecision(3)})` : 'does not fit');
-
-function greedy(f, n, p, rec) {
+function greedy(f, n, p) {
   const segs = [];
   let i = 0;
   while (i < n - 1) {
@@ -258,11 +247,9 @@ function greedy(f, n, p, rec) {
     for (let j = i + 1; j < n; j++) {
       if (f.hasCorner(i, j)) break;
       const m = f.fit(i, j);
-      rec.add('try', i, j, m, segs, `grow ${i}→${j}: ${describe(m)}`);
       if (m.ok) { best = m; fails = 0; } else if (++fails > p.patience) break;
     }
     segs.push(best);
-    rec.add('accept', best.i, best.j, best, segs, `commit ${best.type} ${best.i}→${best.j}`);
     i = best.j;
   }
   return segs;
@@ -279,20 +266,17 @@ function splitIndex(f, i, j) {
   return best;
 }
 
-function splitMerge(f, n, p, rec) {
+function splitMerge(f, n, p) {
   const out = [];
   const stack = [[0, n - 1]];
   while (stack.length) {
     const [i, j] = stack.pop();
     const m = f.fit(i, j);
-    rec.add('try', i, j, m, out, `fit ${i}→${j}: ${describe(m)}`);
     if (m.ok || j - i <= 1) {
       out.push(m);
-      rec.add('accept', i, j, m, out, `accept ${m.type} ${i}→${j}`);
       continue;
     }
     const k = splitIndex(f, i, j);
-    rec.add('split', i, j, m, out, `split ${i}→${j} at ${k}`, { at: k });
     stack.push([k, j], [i, k]);
   }
   if (p.merge) {
@@ -303,10 +287,8 @@ function splitMerge(f, n, p, rec) {
       for (let s = 0; s + 1 < out.length; ) {
         const a = out[s], b = out[s + 1], m = f.fit(a.i, b.j);
         if (f.hasCorner(a.i, b.j)) { s++; continue; }
-        rec.add('try', a.i, b.j, m, out, `merge ${a.i}→${b.j}: ${describe(m)}`);
         if (m.ok && cost(m) <= cost(a) + cost(b)) {
           out.splice(s, 2, m);
-          rec.add('merge', m.i, m.j, m, out, `merged into ${m.type} ${m.i}→${m.j}`);
           changed = true;
         } else s++;
       }
@@ -315,7 +297,7 @@ function splitMerge(f, n, p, rec) {
   return out;
 }
 
-function dpFit(f, n, p, rec) {
+function dpFit(f, n, p) {
   const dp = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), model = new Array(n);
   dp[0] = 0;
   let reach = 0;
@@ -324,25 +306,20 @@ function dpFit(f, n, p, rec) {
     let dominated = false;
     for (let q = i + 1; q <= reach; q++) if (dp[q] <= dp[i]) { dominated = true; break; }
     if (dominated) continue;
-    let fails = 0, far = null;
+    let fails = 0;
     for (let j = i + 1; j < n; j++) {
       if (f.hasCorner(i, j)) break;
       const m = f.fit(i, j);
       if (m.ok) {
-        fails = 0; far = m; if (j > reach) reach = j;
+        fails = 0; if (j > reach) reach = j;
         const c = dp[i] + 1 + (m.type === 'arc' ? p.arcPenalty : 0) + p.errWeight * (m.rms / p.tol);
         if (c < dp[j]) { dp[j] = c; prev[j] = i; model[j] = m; }
       } else if (++fails > p.patience) break;
     }
-    rec.add('try', i, far.j, far, [], `from ${i}: farthest fit reaches ${far.j} (cost ${dp[far.j].toFixed(2)})`);
   }
   const segs = [];
   for (let j = n - 1; j > 0; j = prev[j]) segs.push(model[j]);
   segs.reverse();
-  if (rec.enabled) {
-    const done = [];
-    for (const m of segs) { done.push(m); rec.add('accept', m.i, m.j, m, done, `backtrack: ${m.type} ${m.i}→${m.j}`); }
-  }
   return segs;
 }
 
@@ -384,24 +361,31 @@ export function finalizeSegments(f, segments, closed = false) {
   throw new Error('Could not validate the fitted segments within the deviation.');
 }
 
-export function fitPolyline(algo, pts, params, record = false, closed = false) {
+export function fitPolyline(algo, pts, params, closed = false) {
   const t0 = performance.now();
-  const rec = new Recorder(record);
-  if (pts.length < 2) return { segs: [], steps: [], ms: 0, truncated: false };
+  if (pts.length < 2) return { segs: [], ms: 0 };
   const f = new Fitter(pts, params, closed);
-  const fitted = RUNNERS[algo](f, pts.length, params, rec);
+  const fitted = RUNNERS[algo](f, pts.length, params);
   const segs = finalizeSegments(f, fitted, closed);
   for (const segment of segs) segment.tol = params.tol;
-  for (const step of rec.steps) for (const segment of step.segs) segment.tol = params.tol;
-  rec.add('accept', 0, pts.length - 1, null, segs, 'join fitted segments');
-  return { segs, steps: rec.steps, truncated: rec.truncated, ms: performance.now() - t0 };
+  return { segs, ms: performance.now() - t0 };
+}
+
+export function inputSegmentCount(polyline) {
+  if (Number.isInteger(polyline.sourceSegmentCount) && polyline.sourceSegmentCount >= 0) {
+    return polyline.sourceSegmentCount;
+  }
+  const pts = polyline.pts;
+  if (pts.length < 2) return 0;
+  const first = pts[0], last = pts[pts.length - 1];
+  return pts.length - 1 + (polyline.closed && (first[0] !== last[0] || first[1] !== last[1]) ? 1 : 0);
 }
 
 // Fit every polyline in a dataset and summarise.
 export function fitDataset(algo, polylines, paramsForPolyline) {
   const per = polylines.map((pl, index) => {
     const params = typeof paramsForPolyline === 'function' ? paramsForPolyline(pl, index) : paramsForPolyline;
-    return fitPolyline(algo, pl.pts, params, false, pl.closed);
+    return fitPolyline(algo, pl.pts, params, pl.closed);
   });
   return { per, stats: summarize(per, polylines) };
 }
@@ -426,7 +410,8 @@ export function segmentPoints(s, sag) {
     throw new Error('Cannot discretise arc: a positive finite deviation budget and radius are required.');
   }
   const step = 4 * Math.asin(Math.sqrt(Math.min(1, sag / s.r / 2)));
-  const n = Math.max(2, Math.ceil(Math.abs(s.sweep) / step) + 1), out = [];
+  const n = Math.max(Math.abs(s.sweep) >= 2 * Math.PI - 1e-8 ? 4 : 2,
+    Math.ceil(Math.abs(s.sweep) / step) + 1), out = [];
   if (!Number.isFinite(n) || n > 1000000) {
     throw new Error('Cannot discretise arc within the remaining deviation budget: too many points would be required.');
   }
@@ -436,4 +421,52 @@ export function segmentPoints(s, sag) {
   }
   out[0] = [s.x0, s.y0]; out[out.length - 1] = [s.x1, s.y1];
   return out;
-                                                 }
+}
+
+export function assertJoinedSegments(segments, closed) {
+  if (!segments.length) throw new Error('Cannot export an object without fitted segments.');
+  for (const segment of segments) {
+    if (![segment.x0, segment.y0, segment.x1, segment.y1, segment.err].every(Number.isFinite)) {
+      throw new Error('Cannot export a fitted segment with invalid coordinates or deviation.');
+    }
+  }
+
+  for (let i = 1; i < segments.length; i++) {
+    if (segments[i - 1].x1 !== segments[i].x0 || segments[i - 1].y1 !== segments[i].y0) {
+      throw new Error('Cannot export disconnected fitted segments as one object.');
+    }
+  }
+  const first = segments[0], last = segments[segments.length - 1];
+  const joined = first.x0 === last.x1 && first.y0 === last.y1;
+  if (closed && !joined) {
+    throw new Error('Cannot export an open fitted curve for a closed input object.');
+  }
+  if (!closed && joined) throw new Error('Cannot export a closed fitted curve for an open input object.');
+}
+
+export function fittedJsonObjects(data, fitIndices, fitResult, sourceShape = null) {
+  if (fitIndices.length !== fitResult.per.length) throw new Error('Fitted results do not match the selected objects.');
+  const grouped = new Map(), selected = new Set();
+  fitIndices.forEach((sourceIndex, fitIndex) => {
+    const source = data[sourceIndex], segments = fitResult.per[fitIndex].segs;
+    if (!source || selected.has(sourceIndex)) throw new Error('Invalid or duplicate selected input object.');
+    selected.add(sourceIndex);
+    assertJoinedSegments(segments, source.closed);
+    const key = Number.isInteger(source.sourceRecordIndex) ? `record:${source.sourceRecordIndex}` : `object:${sourceIndex}`;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push({ source, sourceIndex, segments });
+  });
+  return [...grouped.values()].map((parts) => {
+    parts.sort((a, b) => (a.source.sourcePartIndex ?? 0) - (b.source.sourcePartIndex ?? 0));
+    const { source, sourceIndex, segments } = parts[0];
+    if (sourceShape && [5, 15, 25].includes(sourceShape.shapeType) &&
+        parts.length !== sourceShape.records[source.sourceRecordIndex]?.parts.length) {
+      throw new Error('Select all parts of a polygon record to preserve its shell/hole topology.');
+    }
+    const result = { name: source.name, sourceIndex, sourceRecordIndex: source.sourceRecordIndex,
+      sourceObjectId: source.sourceObjectId };
+    if (parts.length === 1) return { ...result, closed: source.closed, segments };
+    return { ...result, parts: parts.map((part) => ({ name: part.source.name, sourceIndex: part.sourceIndex,
+      sourcePartIndex: part.source.sourcePartIndex, closed: part.source.closed, segments: part.segments })) };
+  });
+}
