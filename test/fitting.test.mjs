@@ -33,6 +33,43 @@ test('recovers a clean circle as a single arc', () => {
   assert.ok(Math.abs(r.segs[0].r - 3) < 1e-6);
 });
 
+test('noisy fitted arcs have endpoints on their circles and preserve closed seams', () => {
+  const pts = Array.from({ length: 49 }, (_, k) => {
+    const angle = 2 * Math.PI * k / 48, radius = 3 + 0.003 * Math.sin(5 * angle);
+    return [100 + radius * Math.cos(angle), 200 + radius * Math.sin(angle)];
+  });
+  pts[pts.length - 1] = pts[0].slice();
+  const p = { ...params, tol: 0.01, outliers: 0 };
+  for (const algo of ['greedy', 'splitmerge', 'dp']) {
+    const { segs } = fitPolyline(algo, pts, p, false, true);
+    assert.ok(segs.some((s) => s.type === 'arc'));
+    assert.deepEqual([segs[0].x0, segs[0].y0], [segs.at(-1).x1, segs.at(-1).y1]);
+    for (const s of segs.filter((segment) => segment.type === 'arc')) {
+      for (const [x, y, angle] of [[s.x0, s.y0, s.a0], [s.x1, s.y1, s.a0 + s.sweep]]) {
+        assert.ok(Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r) < 1e-10);
+        assert.ok(Math.hypot(x - (s.cx + s.r * Math.cos(angle)), y - (s.cy + s.r * Math.sin(angle))) < 1e-10);
+      }
+    }
+  }
+});
+
+test('joining nearby arcs never moves their endpoints off the fitted circles', () => {
+  const bEnd = [1.01 + Math.sin(0.8), 1 - Math.cos(0.8)];
+  const pts = [[0, -1], [Math.SQRT1_2, -Math.SQRT1_2], [1.005, 0],
+    [1.01 + Math.sin(0.4), 1 - Math.cos(0.4)], bEnd];
+  const p = { ...params, tol: 0.05, outliers: 0 };
+  const a = { type: 'arc', i: 0, j: 2, cnt: 3, cx: 0, cy: 0, r: 1, a0: -Math.PI / 2, sweep: Math.PI / 2,
+    x0: 0, y0: -1, x1: 1, y1: 0, ok: true, err: 0, rms: 0, ss: 0 };
+  const b = { type: 'arc', i: 2, j: 4, cnt: 3, cx: 1.01, cy: 1, r: 1, a0: -Math.PI / 2, sweep: 0.8,
+    x0: 1.01, y0: 0, x1: bEnd[0], y1: bEnd[1], ok: true, err: 0, rms: 0, ss: 0 };
+  const joined = connectSegments([a, b], new Fitter(pts, p));
+  for (const s of joined.filter((segment) => segment.type === 'arc')) {
+    for (const [x, y] of [[s.x0, s.y0], [s.x1, s.y1]]) {
+      assert.ok(Math.abs(Math.hypot(x - s.cx, y - s.cy) - s.r) < 1e-10);
+    }
+  }
+});
+
 test('dataset fitting can use isolated per-object arc settings and tolerances', () => {
   const points = Array.from({ length: 60 }, (_, k) => [3 * Math.cos(k / 10), 3 * Math.sin(k / 10)]);
   const fitting = fitDataset('dp', [{ pts: points }, { pts: points }], (_, index) => ({

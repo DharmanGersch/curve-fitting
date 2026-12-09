@@ -1,2 +1,30 @@
 node_modules
 .playwright-mcp
+
+# Local shapefiles and their companion files must not be shared.
+[sS][hH][aA][pP][eE][fF][iI][lL][eE][sS]/
+*.[sS][hH][pP]
+*.[sS][hH][xX]
+*.[dD][bB][fF]
+*.[pP][rR][jJ]
+*.[qQ][pP][jJ]
+*.[cC][pP][gG]
+*.[sS][hH][pP].[xX][mM][lL]
+*.[sS][bB][nN]
+*.[sS][bB][xX]
+*.[fF][bB][nN]
+*.[fF][bB][xX]
+*.[aA][iI][nN]
+*.[aA][iI][xX]
+*.[iI][xX][sS]
+*.[mM][xX][sS]
+*.[aA][tT][xX]
+*.[qQ][iI][xX]
+*.[dD][bB][tT]
+*.[fF][pP][tT]
+*.[qQ][mM][lL]
+*.[qQ][mM][dD]
+*.[sS][lL][dD]
+
+# Archives may contain private shapefiles.
+*.[zZ][iI][pP]

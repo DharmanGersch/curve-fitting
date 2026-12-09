@@ -176,12 +176,18 @@ export class Fitter {
       sweep += wrapAngle(an - prev); prev = an;
     }
     if (Math.abs(sweep) < this.minSweep || Math.abs(sweep) > TWO_PI * 1.02) return null;
-    const x0 = this.pts[i][0], y0 = this.pts[i][1], x1 = this.pts[j][0], y1 = this.pts[j][1];
+    const centerX = this.ox + cx, centerY = this.oy + cy;
+    const x0 = centerX + r * Math.cos(a0), y0 = centerY + r * Math.sin(a0);
+    let x1 = centerX + r * Math.cos(a0 + sweep), y1 = centerY + r * Math.sin(a0 + sweep);
+    if (this.pts[i][0] === this.pts[j][0] && this.pts[i][1] === this.pts[j][1] &&
+        Math.abs(Math.abs(sweep) - TWO_PI) < 1e-8) {
+      x1 = x0; y1 = y0;
+    }
     const res = this.assess(i, j, (k) => arcDistance(
-      this.ox + X[k], this.oy + Y[k], this.ox + cx, this.oy + cy, r, a0, sweep, x0, y0, x1, y1,
+      this.ox + X[k], this.oy + Y[k], centerX, centerY, r, a0, sweep, x0, y0, x1, y1,
     ));
     return {
-      ...res, type: 'arc', i, j, cnt: m, cx: this.ox + cx, cy: this.oy + cy, r, a0, sweep,
+      ...res, type: 'arc', i, j, cnt: m, cx: centerX, cy: centerY, r, a0, sweep,
       x0, y0, x1, y1,
     };
   }
