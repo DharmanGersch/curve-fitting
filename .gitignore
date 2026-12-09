@@ -2,6 +2,8 @@ node_modules
 .playwright-mcp
 
 # Local shapefiles and their companion files must not be shared.
+/shapefiles/
+*.3dm
 [sS][hH][aA][pP][eE][fF][iI][lL][eE][sS]/
 *.[sS][hH][pP]
 *.[sS][hH][xX]
