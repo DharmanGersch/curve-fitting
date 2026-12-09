@@ -12,6 +12,9 @@ function direction(s) {
 function withEndpoint(s, q, end, params) {
   const next = { ...s };
   if (s.type === 'arc') {
+    const radialError = Math.abs(Math.hypot(q[0] - s.cx, q[1] - s.cy) - s.r);
+    const precision = 16 * Number.EPSILON * Math.max(1, Math.abs(q[0]), Math.abs(q[1]), Math.abs(s.cx), Math.abs(s.cy), s.r);
+    if (radialError > precision) return null;
     const angle = Math.atan2(q[1] - s.cy, q[0] - s.cx);
     if (end) next.sweep += wrap(angle - (s.a0 + s.sweep));
     else {

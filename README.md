@@ -16,7 +16,8 @@ refined with Gauss–Newton) and the same acceptance rule (max deviation, with a
 Line residuals use point-to-segment distance; arc residuals use radial distance to the fitted circle.
 Reported errors exclude allowed outliers.
 Adjacent primitives are joined at nearby intersections, with tangent joins attempted when they remain
-within tolerance. If no suitable join is found, a straight connector bridges the endpoints. Connectors
+within tolerance. Arc endpoints lie on the fitted circle and may differ from the input vertices.
+If no suitable join is found, a straight connector bridges the endpoints. Connectors
 are counted as segments but have no assigned input points and are **not** covered by the deviation test;
 they are shown in red, flagged in JSON, and exported with shapefile `TYPE` set to `join`.
 Closed input polylines are also joined at their seam. Animation shows the fitting steps followed by
