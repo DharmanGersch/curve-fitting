@@ -3,12 +3,13 @@ import { generateSynthetic } from './synthetic.js';
 import { autotune } from './tune.js';
 import { FIT_FIELDS, parseDbf, parseShp, zipInputSubset, zipShapefile } from './shapefile.js';
 import { readZip } from './zip.js';
+import { exportFitted3dm, exportInput3dm, loadRhino3dm, read3dm } from './rhino3dm.js';
 import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, segmentClosestPoint } from './view.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
 let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, unit = 1, prj = null;
-let sourceShape = null, sourceDbf = null, sourceCompanions = [];
+let sourceShape = null, sourceDbf = null, sourceCompanions = [], source3dm = null, sourceWarnings = [];
 let animation = null, timer = null, tuning = false, stopTune = false, revision = 0;
 let viewport = null, baseScale = 1, selected = null, drag = null;
 let included = new Set(), fitIndices = [];
@@ -83,9 +84,10 @@ function setupParameters() {
   }
 }
 
-function setData(next, name, projection = null, originalShape = null, originalDbf = null, companions = []) {
+function setData(next, name, projection = null, originalShape = null, originalDbf = null, companions = [], original3dm = null) {
   data = next; prj = projection;
   sourceShape = originalShape; sourceDbf = originalDbf; sourceCompanions = companions;
+  source3dm = original3dm; sourceWarnings = original3dm?.warnings || [];
   viewport = null; selected = null;
   included = new Set(data.map((_, i) => i));
   const points = data.flatMap((p) => p.pts);
@@ -94,7 +96,11 @@ function setData(next, name, projection = null, originalShape = null, originalDb
   unit = Math.max(maxX - minX, maxY - minY) / 30 || 1;
   paramsByAlgo = Object.fromEntries(Object.keys(ALGORITHMS).map((key) => [key, defaultParams(unit)]));
   params = paramsByAlgo[algorithm];
-  $('dataInfo').textContent = `${name}: ${data.length} polylines, ${points.length} points`;
+  $('dataInfo').textContent = original3dm
+    ? `${name}: ${data.length} supported objects, ${points.length} points, ${original3dm.unitName}`
+    : `${name}: ${data.length} polylines, ${points.length} points`;
+  $('dlFit').textContent = original3dm ? '⬇ Fitted (.3dm)' : '⬇ Fitted (.zip shp)';
+  $('dlIn').textContent = original3dm ? '⬇ Input subset (.3dm)' : '⬇ Input (.zip shp)';
   $('aPoly').replaceChildren();
   data.forEach((p, i) => { const o = document.createElement('option'); o.value = i; o.textContent = p.name || `Polyline ${i + 1}`; $('aPoly').append(o); });
   renderElements(); setupParameters(); recompute();
@@ -148,12 +154,15 @@ async function recompute() {
 }
 
 function updateMessage() {
+  const notices = sourceWarnings.slice();
   if (!fitIndices.length) {
-    message('Select at least one input element to fit and export.');
+    notices.push('Select at least one input element to fit and export.');
+    message(notices.join(' '));
     return;
   }
   const count = results[algorithm]?.stats.connectors || 0;
-  message(count ? `${count} connector${count === 1 ? '' : 's'} bridge gaps; connector geometry is not covered by the deviation test.` : '');
+  if (count) notices.push(`${count} connector${count === 1 ? '' : 's'} bridge gaps; connector geometry is not covered by the deviation test.`);
+  message(notices.join(' '));
 }
 
 function table() {
@@ -342,16 +351,23 @@ function download(bytes, name, type) {
   const url = URL.createObjectURL(new Blob([bytes], { type })), a = document.createElement('a');
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function exportAction(fn) {
+async function exportAction(fn) {
   try {
     if (!results[algorithm]) throw new Error('Wait for fitting to finish.');
     if (!fitIndices.length) throw new Error('Select at least one input element to export.');
-    const warning = fn(); if (warning) message(warning); else updateMessage();
+    const warning = await fn(); if (warning) message(warning); else updateMessage();
   }
   catch (e) { message(`Export failed: ${e.message}`); }
 }
 $('dlJson').onclick = () => exportAction(() => download(JSON.stringify({ algorithm, params, polylines: results[algorithm].per.map((r, i) => ({ name: data[fitIndices[i]].name, sourceIndex: fitIndices[i], segments: r.segs })) }, null, 2), 'fit.json', 'application/json'));
 $('dlIn').onclick = () => exportAction(() => {
+  if (source3dm) {
+    return loadRhino3dm().then((rhino) => {
+      const result = exportInput3dm(rhino, source3dm, data, fitIndices);
+      download(result.bytes, 'input-subset.3dm', 'application/octet-stream');
+      return result.warnings.join(' ');
+    });
+  }
   if (sourceShape) {
     const result = zipInputSubset(sourceShape, sourceDbf, data, fitIndices, sourceCompanions, 'input');
     download(result.archive, 'input.zip', 'application/zip');
@@ -360,6 +376,13 @@ $('dlIn').onclick = () => exportAction(() => {
   download(zipShapefile(fitIndices.map((i) => ({ parts: [data[i].pts], attrs: { PLINE: i + 1 } })), FIT_FIELDS, null, 'input'), 'input.zip', 'application/zip');
 });
 $('dlFit').onclick = () => exportAction(() => {
+  if (source3dm) {
+    return loadRhino3dm().then((rhino) => {
+      const result = exportFitted3dm(rhino, source3dm, data, fitIndices, results[algorithm], params.tol);
+      download(result.bytes, 'fitted.3dm', 'application/octet-stream');
+      return result.warnings.join(' ');
+    });
+  }
   const records = results[algorithm].per.flatMap((r, i) => {
     const source = data[fitIndices[i]];
     return r.segs.map((s) => ({
@@ -380,7 +403,20 @@ $('file').addEventListener('change', async (event) => {
     let entries;
     if (zip) entries = await readZip(await zip.arrayBuffer());
     else entries = await Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+    const threeDmFiles = entries.filter((f) => f.name.toLowerCase().endsWith('.3dm'));
     const shapes = entries.filter((f) => f.name.toLowerCase().endsWith('.shp'));
+    if (threeDmFiles.length) {
+      if (threeDmFiles.length !== 1 || shapes.length) throw new Error('Select one 3DM file or one shapefile, not both.');
+      const file = threeDmFiles[0], rhino = await loadRhino3dm(), parsed = read3dm(rhino, file.data);
+      if (!parsed.polylines.length) {
+        throw new Error(parsed.warnings.join(' ') || 'This 3DM file has no supported horizontal curves to fit.');
+      }
+      setData(parsed.polylines, file.name, null, null, null, [], {
+        bytes: file.data.slice(), unitName: parsed.unitName, unsupportedCount: parsed.unsupportedCount,
+        coordinatePrecision: parsed.coordinatePrecision, warnings: parsed.warnings,
+      });
+      return;
+    }
     if (shapes.length !== 1) throw new Error('Select exactly one .shp file (or a zip containing one).');
     const shp = shapes[0], stem = shp.name.slice(0, -4), lowerStem = stem.toLowerCase();
     const sourceShape = parseShp(shp.data.buffer.slice(shp.data.byteOffset, shp.data.byteOffset + shp.data.byteLength));

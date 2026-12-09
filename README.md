@@ -33,12 +33,13 @@ it does not guarantee a globally minimal segment count.
 
 ## The web app
 
-A static site (no build step, no dependencies):
+A static site (no build step or server-side dependencies):
 
 - Synthetic noisy scene loaded by default (noise, outliers, spacing and seed are adjustable).
-- **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles; **download** the fitted result
-  as a zipped shapefile (arcs discretised, with `TYPE`/`RADIUS`/`SWEEP_DEG`/`MAX_ERR` attributes), as JSON
-  with true arc parameters, or the selected input elements as a shapefile. Element checkboxes control
+- **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles, or `.3dm` Rhino models; **download** fitted results
+  as zipped shapefiles (arcs discretised, with `TYPE`/`RADIUS`/`SWEEP_DEG`/`MAX_ERR` attributes), as
+  native-curve 3DM files, or as JSON with true arc parameters. Selected input elements can also be exported
+  in the source format. Element checkboxes control
   fitting and every export; excluded outlines and points are faded in the canvas. Input subsets retain the
   original XY coordinates, DBF fields/values, and recognized companion metadata; fitted outputs copy the
   matching source DBF row to each generated segment and add fit fields only when their names do not collide.
@@ -47,6 +48,17 @@ A static site (no build step, no dependencies):
   warning. Partial polygon-ring selection and partial Z/M input export are rejected rather than exported
   with changed topology or dropped dimensions. Fitted output is XY-only; Z/M inputs are accompanied by
   an explicit warning when fitted ordinates are exported.
+- For `.3dm`, horizontal line, circular-arc, and polyline curves are selectable and fitted in their original
+  project XY coordinates. Document units, source layers, and source object attributes/user strings are
+  retained; fitted segments are written as native Rhino lines, arcs, or circles with collision-safe
+  `CopilotFit.*` user strings. Selected-input export retains the chosen source objects and document
+  context. The app is 2D: objects outside the XY plane and non-curve geometry are reported and omitted
+  from exports. rhino3dm reserializes the document, so output is not byte-identical and plug-in-specific
+  data not understood by rhino3dm may not survive. Fitted exports warn when a conservative floating-point
+  precision estimate from large source coordinates exceeds the selected deviation. Rhino desktop
+  round-tripping has not been verified.
+  The browser module and WASM are statically served from the repository-relative
+  `vendor/rhino3dm/` directory, so no server or build step is required on GitHub Pages; see its MIT license.
 - Sliders and editable numeric fields for every algorithm parameter. Maximum deviation is a distance in
   source coordinate units; values are never automatically converted. If coordinates are in metres,
   `0.001` means 1 mm. For other coordinate systems, the number means that system's units. Default
@@ -82,5 +94,6 @@ Changes appear on the live site only after they reach the configured Pages sourc
 - `src/view.js` – viewport transforms, measurements and geometry picking
 - `src/tune.js` – auto-tuning
 - `src/shapefile.js`, `src/zip.js` – shapefile/DBF/zip IO
+- `src/rhino3dm.js`, `vendor/rhino3dm/` – browser-side Rhino 3DM import/export and WASM runtime
 - `src/synthetic.js` – synthetic scene generator
 - `src/app.js`, `index.html`, `style.css` – UI
