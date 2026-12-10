@@ -42,8 +42,8 @@ A static site (no build step or server-side dependencies):
 - **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles, or `.3dm` Rhino models; **download** fitted results
   as zipped shapefiles (arcs discretised), as native-curve 3DM files, or as JSON with true arc parameters.
   Each selected source object produces one joined output object; polygon records retain their rings as
-  parts and open curves remain open. Shapefile `MAX_ERR` and 3DM `CopilotFit.MaxDeviation` describe
-  the maximum deviation of the whole fitted object. Radius and sweep metadata apply only to single arcs.
+  parts and open curves remain open. Shapefile `MAX_ERR` describes the maximum deviation of the
+  whole fitted object. Radius and sweep metadata apply only to single arcs.
   JSON represents multipart records with a `parts` array. Selected input elements can also be exported
   in the source format. The fitting list controls fitting and every export; excluded outlines and points
   are faded in the canvas. Arc discretisation uses the remaining deviation budget and reports an error
@@ -58,8 +58,8 @@ A static site (no build step or server-side dependencies):
 - For `.3dm`, horizontal line, circular-arc, polyline, and supported joined polycurve objects are selectable and fitted in their original
   project XY coordinates. Document units, source layers, and source object attributes/user strings are
   retained; fitted lines and arcs are joined into one native Rhino polycurve per input object (or a native
-  circle for a complete circle), with collision-safe `CopilotFit.*` user strings including the source
-  object ID. Selected-input export retains the chosen source objects and document
+  circle for a complete circle). Fitted objects retain their original IDs and user strings without
+  adding fit metadata. Selected-input export retains the chosen source objects and document
   context. The app is 2D: objects outside the XY plane and non-curve geometry are reported and omitted
   from exports. rhino3dm reserializes the document, so output is not byte-identical and plug-in-specific
   data not understood by rhino3dm may not survive. Fitted exports warn when a conservative floating-point
