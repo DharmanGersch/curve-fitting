@@ -183,6 +183,28 @@ export function parseDbf(buffer) {
   };
 }
 
+export function dbfProperties(dbf, recordIndex, companions = []) {
+  const record = dbf.records[recordIndex];
+  if (!record) throw new Error(`Missing DBF row for source record ${recordIndex}.`);
+  const cpg = companions.find((file) => file.suffix.toLowerCase() === '.cpg');
+  let encoding = cpg ? new TextDecoder('ascii').decode(cpg.data).trim() : 'windows-1252';
+  if (/^\d+$/.test(encoding)) encoding = encoding === '65001' ? 'utf-8' : `windows-${encoding}`;
+  let decoder;
+  try { decoder = new TextDecoder(encoding, { fatal: true }); }
+  catch { throw new Error(`Unsupported DBF text encoding "${encoding}" in the .cpg file.`); }
+  let offset = 1;
+  const properties = dbf.fields.map((field) => {
+    const raw = record.subarray(offset, offset + field.length);
+    offset += field.length;
+    if (!['C', 'N', 'F', 'D', 'L', 'M'].includes(field.type)) {
+      return [field.name, `(unsupported DBF field type ${field.type})`];
+    }
+    if (field.type === 'M') return [field.name, `${decoder.decode(raw).trim()} (memo reference)`];
+    return [field.name, decoder.decode(raw).trim()];
+  });
+  return { properties, encoding, assumedEncoding: !cpg };
+}
+
 function dbfValue(field, value) {
   if (value == null) return ' '.repeat(field.length);
   let text = field.type === 'N' ? Number(value).toFixed(field.decimals || 0) : String(value);

@@ -101,6 +101,8 @@ export function read3dm(rhino, inputBytes) {
         continue;
       }
       const layerIndex = attributes.layerIndex;
+      const color = attributes.objectColor;
+      const layerColor = model.layers().get(layerIndex)?.color;
       polylines.push({
         name: attributes.name || layerName(model, layerIndex) || `Object ${i + 1}`,
         pts: points.map(([x, y]) => [x, y]),
@@ -110,6 +112,17 @@ export function read3dm(rhino, inputBytes) {
         sourceObjectIndex: i,
         sourceLayerIndex: layerIndex,
         sourceZ: z,
+        properties: [
+          ['Object ID', attributes.id],
+          ['Name', attributes.name || ''],
+          ['Layer', layerName(model, layerIndex)],
+          ['Object color', `RGBA ${color.r}, ${color.g}, ${color.b}, ${color.a}`],
+          ...(layerColor ? [['Layer color', `RGBA ${layerColor.r}, ${layerColor.g}, ${layerColor.b}, ${layerColor.a}`]] : []),
+          ['Color source', Object.entries(rhino.ObjectColorSource)
+            .find(([key, value]) => key.startsWith('ColorFrom') && value === attributes.colorSource)?.[0] || 'Unknown'],
+          ['Visible', String(attributes.visible)],
+          ...attributes.getUserStrings().map(([key, value]) => [key, value]),
+        ],
       });
     }
     const warnings = unsupported.length

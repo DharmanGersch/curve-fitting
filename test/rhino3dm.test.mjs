@@ -62,6 +62,11 @@ test('3DM import extracts horizontal curves and reports unsupported geometry', (
   assert.match(parsed.warnings.join(' '), /unsupported 3DM objects/);
   assert.equal(parsed.polylines[0].sourceObjectId, ids[0]);
   assert.equal(parsed.polylines[0].sourceZ, 4);
+  assert.deepEqual(Object.fromEntries(parsed.polylines[0].properties), {
+    'Object ID': ids[0], Name: 'Wall line', Layer: 'Walls', 'Object color': 'RGBA 12, 34, 56, 255',
+    'Layer color': 'RGBA 0, 0, 0, 255',
+    'Color source': 'ColorFromObject', Visible: 'true', SourceMarker: 'line', 'CopilotFit.Type': 'author value',
+  });
   assert.deepEqual(parsed.polylines[0].pts[0], [base + 0.125, base + 1]);
   assert.equal(parsed.polylines[1].pts.length, 65);
   assert.equal(parsed.polylines[2].pts.length, 3);
