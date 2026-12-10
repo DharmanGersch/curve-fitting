@@ -1,13 +1,13 @@
 import { ALGORITHMS, PARAM_DEFS, defaultParams, fittedJsonObjects, inputSegmentCount } from './fitting.js';
 import { generateSynthetic } from './synthetic.js';
-import { FIT_FIELDS, parseDbf, parseShp, fittedShapeRecords, zipInputSubset, zipShapefile } from './shapefile.js';
+import { FIT_FIELDS, parseDbf, parseShp, dbfProperties, fittedShapeRecords, zipInputSubset, zipShapefile } from './shapefile.js';
 import { readZip } from './zip.js';
 import { exportFitted3dm, exportInput3dm, loadRhino3dm, read3dm } from './rhino3dm.js';
 import { fitView, toWorld, zoomView, panView, segmentLength, pickSegment, objectsInWindow, pickPolyline } from './view.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
-let data = [], results = {}, algorithm = 'greedy', params = defaultParams(), paramsByAlgo = {}, paramsByObject = new Map(), parameterObjectIndex = null, unit = 1, prj = null;
+let data = [], results = {}, algorithm = 'dp', params = defaultParams(), paramsByAlgo = {}, paramsByObject = new Map(), parameterObjectIndex = null, unit = 1, prj = null;
 let sourceShape = null, sourceDbf = null, sourceCompanions = [], source3dm = null, sourceWarnings = [];
 let tuning = false, fitting = false, revision = 0, activeWorker = null, rejectWorker = null;
 let viewport = null, baseScale = 1, selected = null, drag = null;
@@ -182,6 +182,45 @@ function renderElements() {
   });
   $('addSelected').disabled = ![...selectedObjects].some((i) => !included.has(i));
   $('removeSelected').disabled = ![...selectedObjects].some((i) => included.has(i));
+  $('zoomSelected').disabled = !selectedObjects.size;
+  renderProperties();
+}
+
+function renderProperties() {
+  const target = $('properties'); target.replaceChildren();
+  for (const index of [...selectedObjects].sort((a, b) => a - b)) {
+    const item = data[index], section = document.createElement('section');
+    const heading = document.createElement('h3');
+    heading.textContent = item.name || `Object ${index + 1}`;
+    section.append(heading);
+    let properties = item.properties || [];
+    if (sourceDbf && item.sourceRecordIndex != null) {
+      try {
+        const decoded = dbfProperties(sourceDbf, item.sourceRecordIndex, sourceCompanions);
+        properties = decoded.properties;
+        if (decoded.assumedEncoding) {
+          const note = document.createElement('p'); note.className = 'note';
+          note.textContent = `No .cpg supplied; displaying DBF text as ${decoded.encoding}.`;
+          section.append(note);
+        }
+      } catch (error) {
+        const note = document.createElement('p'); note.textContent = `Could not read DBF properties: ${error.message}`;
+        section.append(note); target.append(section); continue;
+      }
+    }
+    if (!properties.length) {
+      const note = document.createElement('p'); note.className = 'note';
+      note.textContent = 'No text properties available.'; section.append(note);
+    } else {
+      const list = document.createElement('dl');
+      for (const [key, value] of properties) {
+        const term = document.createElement('dt'), description = document.createElement('dd');
+        term.textContent = key; description.textContent = value; list.append(term, description);
+      }
+      section.append(list);
+    }
+    target.append(section);
+  }
 }
 
 function selectObjects(indices, additive = false, subtract = false) {
@@ -315,6 +354,8 @@ function table() {
   $('cmpSummary').textContent = !fitIndices.length ? 'Add objects to the fitting list to compare them.'
     : result ? `${ALGORITHMS[algorithm].name}: ${inputTotal} input segments → ${outputTotal} fitted segments (including connectors). Max deviation ${result.stats.maxErr.toPrecision(3)} input units.`
       : `${inputTotal} input segments across ${fitIndices.length} selected objects. Choose an algorithm and press Fit selected objects.`;
+  $('inputTotal').textContent = inputTotal.toLocaleString();
+  $('fittedTotal').textContent = result ? outputTotal.toLocaleString() : '—';
 }
 
 function draw() {
@@ -456,6 +497,12 @@ canvas.addEventListener('lostpointercapture', cancelDrag);
 $('zoomIn').onclick = () => zoom(1.5);
 $('zoomOut').onclick = () => zoom(1 / 1.5);
 $('fitView').onclick = () => { viewport = null; draw(); };
+$('zoomSelected').onclick = () => {
+  if (!selectedObjects.size) return;
+  viewport = fitView([...selectedObjects].map((index) => data[index]), canvas.clientWidth, canvas.clientHeight);
+  baseScale = viewport.scale;
+  draw();
+};
 $('showDeviation').onchange = draw;
 $('selectMode').onclick = () => setCanvasMode('select');
 $('panMode').onclick = () => setCanvasMode('pan');
@@ -562,6 +609,12 @@ $('file').addEventListener('change', async (event) => {
   } catch (e) { message(`Upload failed: ${e.message}`); }
   finally { event.target.value = ''; }
 });
+document.querySelector('.upload').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    $('file').click();
+  }
+});
 
 async function tune(keys, objectIndex = null) {
   if (tuning || fitting) return;
@@ -633,5 +686,20 @@ $('resetObject').onclick = () => {
 };
 $('tuneStop').onclick = cancelWorker;
 $('showPoints').onchange = draw;
+for (const tab of [$('comparisonTab'), $('propertiesTab')]) {
+  tab.onclick = () => {
+    for (const other of [$('comparisonTab'), $('propertiesTab')]) {
+      const active = other === tab;
+      other.setAttribute('aria-selected', String(active)); other.tabIndex = active ? 0 : -1;
+      $(other.getAttribute('aria-controls')).hidden = !active;
+    }
+  };
+  tab.onkeydown = (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const other = tab === $('comparisonTab') ? $('propertiesTab') : $('comparisonTab');
+    other.click(); other.focus();
+  };
+}
 window.addEventListener('resize', draw);
 setupSynthetic(); setData(generateSynthetic(synth), 'Synthetic');

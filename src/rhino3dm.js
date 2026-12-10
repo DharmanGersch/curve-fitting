@@ -101,6 +101,8 @@ export function read3dm(rhino, inputBytes) {
         continue;
       }
       const layerIndex = attributes.layerIndex;
+      const color = attributes.objectColor;
+      const layerColor = model.layers().get(layerIndex)?.color;
       polylines.push({
         name: attributes.name || layerName(model, layerIndex) || `Object ${i + 1}`,
         pts: points.map(([x, y]) => [x, y]),
@@ -110,6 +112,17 @@ export function read3dm(rhino, inputBytes) {
         sourceObjectIndex: i,
         sourceLayerIndex: layerIndex,
         sourceZ: z,
+        properties: [
+          ['Object ID', attributes.id],
+          ['Name', attributes.name || ''],
+          ['Layer', layerName(model, layerIndex)],
+          ['Object color', `RGBA ${color.r}, ${color.g}, ${color.b}, ${color.a}`],
+          ...(layerColor ? [['Layer color', `RGBA ${layerColor.r}, ${layerColor.g}, ${layerColor.b}, ${layerColor.a}`]] : []),
+          ['Color source', Object.entries(rhino.ObjectColorSource)
+            .find(([key, value]) => key.startsWith('ColorFrom') && value === attributes.colorSource)?.[0] || 'Unknown'],
+          ['Visible', String(attributes.visible)],
+          ...attributes.getUserStrings().map(([key, value]) => [key, value]),
+        ],
       });
     }
     const warnings = unsupported.length
@@ -166,26 +179,9 @@ export function exportInput3dm(rhino, source3dm, data, selectedIndices) {
   }
 }
 
-function setFitUserString(attributes, key, value) {
-  if (attributes.getUserStrings().some(([existingKey]) => existingKey === key)) return;
-  if (!attributes.setUserString(key, String(value))) {
-    throw new Error(`Could not add fit metadata "${key}" to a 3DM object.`);
-  }
-}
-
 function addFittedObject(rhino, model, sourceObject, source, segments) {
   assertJoinedSegments(segments, source.closed);
   const attributes = sourceObject.attributes();
-  const type = segments.length === 1 ? (segments[0].connector ? 'join' : segments[0].type) : 'polycurve';
-  setFitUserString(attributes, 'CopilotFit.Type', type);
-  setFitUserString(attributes, 'CopilotFit.SourceObjectId', source.sourceObjectId);
-  if (segments.length === 1 && segments[0].type === 'arc') {
-    const segment = segments[0];
-    setFitUserString(attributes, 'CopilotFit.Radius', segment.r);
-    setFitUserString(attributes, 'CopilotFit.SweepDegrees', segment.sweep * 180 / Math.PI);
-  }
-  setFitUserString(attributes, 'CopilotFit.MaxDeviation', segments.reduce((max, segment) => Math.max(max, segment.err), 0));
-
   const z = source.sourceZ;
   let curve;
   if (segments.length === 1 && segments[0].type === 'arc' &&
@@ -216,8 +212,11 @@ function addFittedObject(rhino, model, sourceObject, source, segments) {
   if (Boolean(curve.isClosed) !== Boolean(source.closed)) {
     throw new Error('The fitted Rhino curve does not preserve the source object closure.');
   }
+  model.objects().delete(source.sourceObjectId);
   const id = model.objects().addCurve(curve, attributes);
-  if (!id) throw new Error('rhino3dm could not add a fitted curve to the 3DM file.');
+  if (id !== source.sourceObjectId) {
+    throw new Error(`rhino3dm could not preserve the ID of source object ${source.sourceObjectId}.`);
+  }
 }
 
 export function exportFitted3dm(rhino, source3dm, data, fitIndices, fitResult, tolerance) {
@@ -239,7 +238,8 @@ export function exportFitted3dm(rhino, source3dm, data, fitIndices, fitResult, t
       if (!sourceObject) throw new Error(`Source 3DM object ${source.sourceObjectId} is missing.`);
       addFittedObject(rhino, model, sourceObject, source, fitResult.per[fitIndex].segs);
     });
-    for (const id of sourceObjects.keys()) objects.delete(id);
+    const selected = new Set(selectedIds);
+    for (const id of sourceObjects.keys()) if (!selected.has(id)) objects.delete(id);
     const warnings = warningsFor(source3dm);
     if (Number.isFinite(tolerance) && source3dm.coordinatePrecision > tolerance) {
       warnings.push(`Large source coordinates may limit fitted-curve precision (estimated resolution ${source3dm.coordinatePrecision} units exceeds the selected deviation ${tolerance}).`);

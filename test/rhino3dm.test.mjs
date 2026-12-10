@@ -20,6 +20,9 @@ function createSourceModel() {
     const result = new rhino.ObjectAttributes();
     result.name = name;
     result.layerIndex = layerIndex;
+    result.objectColor = { r: 12, g: 34, b: 56, a: 255 };
+    result.colorSource = rhino.ObjectColorSource.ColorFromObject;
+    result.addToGroup(4);
     result.setUserString('SourceMarker', marker);
     result.setUserString('CopilotFit.Type', 'author value');
     return result;
@@ -59,6 +62,11 @@ test('3DM import extracts horizontal curves and reports unsupported geometry', (
   assert.match(parsed.warnings.join(' '), /unsupported 3DM objects/);
   assert.equal(parsed.polylines[0].sourceObjectId, ids[0]);
   assert.equal(parsed.polylines[0].sourceZ, 4);
+  assert.deepEqual(Object.fromEntries(parsed.polylines[0].properties), {
+    'Object ID': ids[0], Name: 'Wall line', Layer: 'Walls', 'Object color': 'RGBA 12, 34, 56, 255',
+    'Layer color': 'RGBA 0, 0, 0, 255',
+    'Color source': 'ColorFromObject', Visible: 'true', SourceMarker: 'line', 'CopilotFit.Type': 'author value',
+  });
   assert.deepEqual(parsed.polylines[0].pts[0], [base + 0.125, base + 1]);
   assert.equal(parsed.polylines[1].pts.length, 65);
   assert.equal(parsed.polylines[2].pts.length, 3);
@@ -92,10 +100,12 @@ test('3DM input subset retains exact selected objects, units, layers, and attrib
 });
 
 test('fitted 3DM output joins native curves and preserves source attributes and coordinate context', () => {
-  const { model, base, layerIndex } = createSourceModel();
+  const { model, base, layerIndex, ids } = createSourceModel();
   const bytes = model.toByteArray().slice();
   model.destroy();
   const parsed = read3dm(rhino, bytes);
+  const original = decode(bytes);
+  const originalAttributes = original.objects().findId(ids[0]).attributes();
   const source3dm = {
     bytes, unsupportedCount: parsed.unsupportedCount, coordinatePrecision: parsed.coordinatePrecision,
   };
@@ -123,13 +133,21 @@ test('fitted 3DM output joins native curves and preserves source attributes and 
     assert.equal(curve.segmentCurve(1).isArc(), true);
     assert.equal(object.attributes().getUserString('SourceMarker'), 'line');
     assert.equal(object.attributes().getUserString('CopilotFit.Type'), 'author value');
-    assert.equal(object.attributes().getUserString('CopilotFit.SourceObjectId'), parsed.polylines[0].sourceObjectId);
-    assert.equal(object.attributes().getUserString('CopilotFit.MaxDeviation'), '0.0002');
+    assert.equal(object.attributes().id, ids[0]);
+    assert.equal(object.attributes().name, originalAttributes.name);
+    assert.equal(object.attributes().layerIndex, originalAttributes.layerIndex);
+    assert.deepEqual(object.attributes().objectColor, originalAttributes.objectColor);
+    assert.equal(object.attributes().colorSource, originalAttributes.colorSource);
+    assert.deepEqual(object.attributes().getGroupList(), originalAttributes.getGroupList());
+    assert.deepEqual(object.attributes().getUserStrings().sort(), [
+      ['CopilotFit.Type', 'author value'], ['SourceMarker', 'line'],
+    ]);
     assert.equal(Number(curve.pointAtStart[0]), base + 0.125);
     assert.equal(Number(curve.pointAtStart[2]), 4);
     assert.ok(Math.abs(curve.segmentCurve(1).tryGetArc().radius - 2) < 0.005);
   } finally {
     output.destroy();
+    original.destroy();
   }
 });
 
@@ -179,7 +197,7 @@ test('closed 3DM sources export as one closed polycurve and can be reimported', 
       assert.equal(curve.hasGap, false);
       assert.equal(curve.segmentCurve(1).isArc(), true);
       assert.equal(object.attributes().getUserString('SourceMarker'), 'closed');
-      assert.equal(object.attributes().getUserString('CopilotFit.MaxDeviation'), '0.01');
+      assert.deepEqual(object.attributes().getUserStrings(), [['SourceMarker', 'closed']]);
       const reimported = read3dm(rhino, fitted.bytes);
       assert.equal(reimported.polylines.length, 1);
       assert.equal(reimported.polylines[0].closed, true);
@@ -195,7 +213,7 @@ test('closed 3DM sources export as one closed polycurve and can be reimported', 
     }), /disconnected/);
 });
 
-test('fitted connectors retain their maximum deviation metadata', () => {
+test('fitted connectors do not add metadata to source attributes', () => {
   const { model, base } = createSourceModel();
   const bytes = model.toByteArray().slice();
   model.destroy();
@@ -206,7 +224,9 @@ test('fitted connectors retain their maximum deviation metadata', () => {
   });
   const output = decode(fitted.bytes);
   try {
-    assert.equal(output.objects().get(0).attributes().getUserString('CopilotFit.MaxDeviation'), '0.015');
+    assert.deepEqual(output.objects().get(0).attributes().getUserStrings().sort(), [
+      ['CopilotFit.Type', 'author value'], ['SourceMarker', 'line'],
+    ]);
   } finally {
     output.destroy();
   }
