@@ -5,7 +5,7 @@ import { defaultParams, fitDataset, fitPolyline, fittedJsonObjects, Fitter, fina
 import { connectSegments } from '../src/continuity.js';
 import { arcPolylineDeviation } from '../src/arc-deviation.js';
 import { segmentDistance } from '../src/view.js';
-import { buildShapefile, fittedShapeRecords, parseDbf, parseShp, zipInputSubset, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
+import { buildShapefile, dbfProperties, fittedShapeRecords, parseDbf, parseShp, zipInputSubset, zipShapefile, FIT_FIELDS } from '../src/shapefile.js';
 import { makeZip, readZip } from '../src/zip.js';
 import { autotune } from '../src/tune.js';
 
@@ -214,6 +214,12 @@ test('selected input and fitted shapefiles preserve source coordinates, DBF fiel
   const sourceDbf = parseDbf(dbfBytes.buffer.slice(dbfBytes.byteOffset, dbfBytes.byteOffset + dbfBytes.byteLength));
   const companions = files.filter((f) => f.name.startsWith('source.') && !['source.shp', 'source.shx', 'source.dbf'].includes(f.name))
     .map((f) => ({ suffix: f.name.slice('source'.length), data: f.data }));
+  assert.deepEqual(dbfProperties(sourceDbf, 0, companions).properties, [
+    ['PLINE', 'src-01'], ['tYpE', 'source-type-1'], ['LABEL', 'München'],
+  ]);
+  assert.equal(dbfProperties(sourceDbf, 1, []).assumedEncoding, true);
+  assert.throws(() => dbfProperties(sourceDbf, 0, [{ suffix: '.cpg', data: new TextEncoder().encode('bad-codepage') }]),
+    /Unsupported DBF text encoding/);
 
   const input = zipInputSubset(sourceShape, sourceDbf, sourceShape.polylines, [1, 2], companions);
   const inputFiles = await readZip(input.archive.buffer);

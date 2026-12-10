@@ -14,12 +14,12 @@
 </header>
 <div id="app">
   <aside id="panel">
-    <section>
-      <h2>Data</h2>
+    <section class="workflow">
+      <h2>1. Upload data</h2>
+      <label class="btn primary upload" role="button" tabindex="0">Upload .shp / .3dm / .zip<input id="file" type="file" accept=".shp,.zip,.prj,.shx,.dbf,.cpg,.3dm" multiple hidden></label>
       <div class="row"><span id="dataInfo">Synthetic</span></div>
       <p class="note">Deviation and measurements use source coordinate units. If coordinates are metres, 0.001 units is 1 mm; other files may use different units.</p>
-      <div id="synthControls"></div>
-      <h2>Fitting list</h2>
+      <h2>2. Select objects</h2>
       <div class="row">
         <button id="addSelected" aria-label="Add selected objects to fitting list" title="Add selected objects">+</button>
         <button id="removeSelected" aria-label="Remove selected objects from fitting list" title="Remove selected objects">-</button>
@@ -28,42 +28,55 @@
       </div>
       <p class="note">Select objects on the canvas or in the list, then use + or - to add or remove them.</p>
       <div id="elements" aria-label="Objects in fitting list"></div>
+      <h2>3. Choose algorithm</h2>
+      <div id="algoTabs" class="tabs"></div>
+      <p id="algoBlurb" class="note"></p>
+      <h2>4. Optional settings</h2>
+      <details class="settings-menu">
+        <summary aria-label="Settings menu">☰ Settings</summary>
+        <details>
+          <summary>Fit settings</summary>
+          <label class="row">Fit settings for <select id="paramScope"></select></label>
+          <p class="note">Object settings override global defaults only for that element.</p>
+          <div id="sliders"></div>
+          <div class="row"><button id="btnReset">Reset parameters</button></div>
+        </details>
+        <details>
+          <summary>Auto-tune</summary>
+          <div id="tuneControls"></div>
+          <div class="row">
+            <button id="tuneSel">Tune selected</button>
+            <button id="tuneAll">Tune all</button>
+            <button id="tuneObject" disabled>Tune object</button>
+            <button id="resetObject" disabled>Reset object settings</button>
+            <button id="tuneStop" disabled>Stop</button>
+          </div>
+          <progress id="tuneProg" value="0" max="1"></progress>
+          <p id="tuneMsg" class="note">Tunes selected defaults, or choose one object in the fit-settings scope to tune only that object. Search is heuristic and respects the maximum deviation.</p>
+        </details>
+        <details>
+          <summary>Synthetic data</summary>
+          <div id="synthControls"></div>
+          <button id="btnSynth">Regenerate synthetic</button>
+        </details>
+        <details>
+          <summary>Viewer settings</summary>
+          <label class="row"><input id="showDeviation" type="checkbox" checked> Show object deviations</label>
+          <label class="row"><input id="showPoints" type="checkbox"> Show points</label>
+        </details>
+      </details>
+      <h2>5. Run arc fitting</h2>
       <div class="row">
         <button id="fit" disabled>Fit selected objects</button>
         <button id="fitStop" disabled>Stop fitting</button>
       </div>
-      <div class="row">
-        <button id="btnSynth">Regenerate synthetic</button>
-        <label class="btn">Upload .shp / .3dm / .zip<input id="file" type="file" accept=".shp,.zip,.prj,.shx,.dbf,.3dm" multiple hidden></label>
+      <h2>6. Download result</h2>
+      <div class="download-actions">
+        <button id="dlFit" class="primary">⬇ Fitted</button>
+        <div class="row"><button id="dlIn">⬇ Input subset</button><button id="dlJson">⬇ JSON</button></div>
       </div>
-      <div class="row">
-        <button id="dlFit">⬇ Fitted (.zip shp)</button>
-        <button id="dlJson">⬇ JSON</button>
-        <button id="dlIn">⬇ Input (.zip shp)</button>
-      </div>
-      <p id="msg" class="note"></p>
-    </section>
-    <section>
-      <h2>Algorithm</h2>
-      <div id="algoTabs" class="tabs"></div>
-      <p id="algoBlurb" class="note"></p>
-      <label class="row">Fit settings for <select id="paramScope"></select></label>
-      <p class="note">Object settings override global defaults only for that element. Use this to adjust arc fitting without changing other objects.</p>
-      <div id="sliders"></div>
-      <div class="row"><button id="btnReset">Reset parameters</button></div>
-    </section>
-    <section>
-      <h2>Auto-tune</h2>
-      <div id="tuneControls"></div>
-      <div class="row">
-        <button id="tuneSel">Tune selected</button>
-        <button id="tuneAll">Tune all</button>
-        <button id="tuneObject" disabled>Tune object</button>
-        <button id="resetObject" disabled>Reset object settings</button>
-        <button id="tuneStop" disabled>Stop</button>
-      </div>
-      <progress id="tuneProg" value="0" max="1"></progress>
-      <p id="tuneMsg" class="note">Tunes selected defaults, or choose one object in the fit-settings scope to tune only that object. Search is heuristic and respects the maximum deviation.</p>
+      <p id="msg" class="note" role="status"></p>
+      <p class="note attribution">Uses <a href="vendor/rhino3dm/LICENSE.txt">rhino3dm</a> © 2023 Robert McNeel &amp; Associates (MIT). <a href="LICENSE">Project license</a> · <a href="https://github.com/DharmanGersch/curve-fitting" target="_blank" rel="noopener">Source repository</a></p>
     </section>
   </aside>
   <main>
@@ -74,18 +87,30 @@
         <button id="zoomIn" aria-label="Zoom in">+</button>
         <button id="zoomOut" aria-label="Zoom out">-</button>
         <button id="fitView">Fit view</button>
+        <button id="zoomSelected" disabled>Zoom selected</button>
         <button id="selectMode" aria-pressed="true">Select</button>
         <button id="panMode" aria-pressed="false">Pan</button>
-        <label><input id="showDeviation" type="checkbox" checked> Show object deviations</label>
-        <label><input id="showPoints" type="checkbox"> Show points</label>
       </div>
       <div id="selection" role="status">Drag to select objects; use + or - in the fitting list.</div>
       <div id="deviationInfo" role="status" hidden></div>
     </div>
-    <section id="comparison" aria-label="Input and fitted segment comparison">
-      <h2>Input vs fitted segments</h2>
-      <p id="cmpSummary" class="note">Add objects to the fitting list to compare them.</p>
-      <div class="comparison-scroll"><table id="cmp"></table></div>
+    <section id="comparison">
+      <div class="detail-tabs" role="tablist" aria-label="Object information">
+        <button id="comparisonTab" role="tab" aria-selected="true" aria-controls="comparisonPanel">Input vs fitted segments</button>
+        <button id="propertiesTab" role="tab" aria-selected="false" aria-controls="propertiesPanel" tabindex="-1">Properties</button>
+      </div>
+      <div id="comparisonPanel" role="tabpanel" aria-labelledby="comparisonTab">
+        <div class="metrics" aria-label="Segment totals">
+          <div><span>Input segments</span><strong id="inputTotal">0</strong></div>
+          <div><span>Fitted segments</span><strong id="fittedTotal">—</strong></div>
+        </div>
+        <p id="cmpSummary" class="note">Add objects to the fitting list to compare them.</p>
+        <div class="comparison-scroll"><table id="cmp"></table></div>
+      </div>
+      <div id="propertiesPanel" role="tabpanel" aria-labelledby="propertiesTab" hidden>
+        <p class="note">Select an input object in the viewer or fitting list to inspect its properties.</p>
+        <div id="properties" class="comparison-scroll"></div>
+      </div>
     </section>
   </main>
 </div>

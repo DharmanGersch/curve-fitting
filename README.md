@@ -38,9 +38,14 @@ it does not guarantee a globally minimal segment count.
 
 A static site (no build step or server-side dependencies):
 
+- Follow the numbered workflow from upload through selection, algorithm, optional settings, fitting and
+  download. Dynamic programming is selected by default. Open the settings menu for fitting, tuning and
+  synthetic-data controls.
 - Synthetic noisy scene loaded by default (noise, outliers, spacing and seed are adjustable).
 - **Upload** `.shp` (or a `.zip` containing one) polyline/polygon shapefiles, or `.3dm` Rhino models; **download** fitted results
   as zipped shapefiles (arcs discretised), as native-curve 3DM files, or as JSON with true arc parameters.
+  The fitted 3DM download currently requires a 3DM input; shapefile and synthetic inputs produce a
+  fitted shapefile instead. Cross-format attribute-preserving 3DM conversion is not yet available.
   Each selected source object produces one joined output object; polygon records retain their rings as
   parts and open curves remain open. Shapefile `MAX_ERR` describes the maximum deviation of the
   whole fitted object. Radius and sweep metadata apply only to single arcs.
@@ -86,12 +91,15 @@ A static site (no build step or server-side dependencies):
   avoid imposing its fit settings on other objects. Search is heuristic.
 - **Input vs fitted segments** compares source edge and fitted primitive counts per object and in total.
   Closed source seams and fitted connectors count as segments; native 3DM arcs count as one source
-  segment even though they are sampled for fitting.
+  segment even though they are sampled for fitting. The totals are also displayed above the table.
+- **Properties** shows selected Rhino objects' names, layers, colors, IDs and user strings, or DBF
+  fields for selected shapefile parts. DBF text uses the `.cpg` encoding when provided; without one,
+  the display assumes Windows-1252 and says so. Memo fields display their references, not memo contents.
 - **Selection and navigation**: drag a window in Select mode to select objects: left-to-right requires
   full containment, while right-to-left selects crossing objects. Shift/Ctrl/Meta adds to the selection;
   Alt removes from it. Use **+** and **−** to add selected objects to or remove them from the fitting list.
   Click a list row to select its object. Drag in Pan mode or use the middle mouse button to pan; scroll to
-  zoom at the cursor, or use the zoom buttons and **Fit view**.
+  zoom at the cursor, or use the zoom buttons, **Fit view**, and **Zoom selected**.
   With the canvas focused, use arrow keys to pan, `+`/`-` to zoom, and `F` to fit the data.
   Click a fitted line, arc, or connector to inspect its length and (for arcs) radius; `Escape` clears
   selection. Measurements use the original input coordinate units, with no assumed metres or feet.
@@ -108,6 +116,12 @@ npm test         # node --test
 
 GitHub Pages serves the files directly from the repository root; no build step is required.
 Changes appear on the live site only after they reach the configured Pages source branch and deploy.
+
+## License and attribution
+
+This project is distributed under the [MIT License](LICENSE). It includes
+[rhino3dm](https://github.com/mcneel/rhino3dm), copyright 2023 Robert McNeel & Associates,
+under its own [MIT license](vendor/rhino3dm/LICENSE.txt).
 
 ## Layout
 
